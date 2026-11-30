@@ -57,11 +57,21 @@ public final class NetworkSessionHistory: @unchecked Sendable {
         /// Whether the response the Response Modifier would answer with (decrypted when there is one)
         /// is a cut copy, so it can't become a rule.
         let responseBodyTruncated: Bool
+        /// Whether the bodies were saved as UTF-8 text the capture already decoded (Android), not as
+        /// the wire bytes in the charset the Content-Type names (iOS).
+        let bodiesAreText: Bool
 
         /// - Parameters:
         ///   - requestBodyCut, responseBodyCut: Whether the capture already kept only part of the body
         ///     (Android cuts long bodies, and a capture can read only part of a stream).
-        init(sessionID: String, request: NetworkInspectorRequest, requestBodyCut: Bool = false, responseBodyCut: Bool = false) {
+        init(
+            sessionID: String,
+            request: NetworkInspectorRequest,
+            requestBodyCut: Bool = false,
+            responseBodyCut: Bool = false,
+            bodiesAreText: Bool = false
+        ) {
+            self.bodiesAreText = bodiesAreText
             func bytes(_ base64: String?, _ text: String) -> Data {
                 let data = base64.flatMap { Data(base64Encoded: $0) } ?? Data(text.utf8)
                 return NetworkSessionHistory.truncated(data)
@@ -239,12 +249,15 @@ public final class NetworkSessionHistory: @unchecked Sendable {
     ///   - requestBodyCut: The capture kept only part of the request body, so it can't be replayed.
     ///   - responseBodyCut: The capture kept only part of the response the Response Modifier would
     ///     answer with (decrypted when there is one), so it can't become a rule.
+    ///   - bodiesAreText: The bodies are UTF-8 text the capture already decoded, though the
+    ///     Content-Type may still name the wire charset; otherwise they are the wire bytes.
     @discardableResult
     public func add(
         _ request: NetworkInspectorRequest,
         sanitizer: NetworkSanitizer? = nil,
         requestBodyCut: Bool = false,
-        responseBodyCut: Bool = false
+        responseBodyCut: Bool = false,
+        bodiesAreText: Bool = false
     ) -> Bool {
         // Masking parses the bodies: skip it while saving is off or for what is not kept.
         guard Self.isPersistable(request), isEnabled else { return false }
@@ -252,7 +265,13 @@ public final class NetworkSessionHistory: @unchecked Sendable {
         return lock.withLock {
             guard enabled, !entries.contains(where: { $0.id == clean.id }) else { return false }
             // Kept in start order: requests can finish in another order than they started.
-            let entry = Entry(sessionID: session, request: clean, requestBodyCut: requestBodyCut, responseBodyCut: responseBodyCut)
+            let entry = Entry(
+                sessionID: session,
+                request: clean,
+                requestBodyCut: requestBodyCut,
+                responseBodyCut: responseBodyCut,
+                bodiesAreText: bodiesAreText
+            )
             let index = entries.lastIndex { $0.startedAtMilliseconds <= entry.startedAtMilliseconds }.map { $0 + 1 } ?? 0
             entries.insert(entry, at: index)
             capLocked()
@@ -334,14 +353,14 @@ public final class NetworkSessionHistory: @unchecked Sendable {
     /// query), methods the matcher can't name, responses saved only in part or unreadable.
     public func rewriteRules(sessionID: String) -> [ResponseBodyRewriteRule] {
         // A response saved only in part would answer with broken content; it makes no rule.
-        let complete: [NetworkInspectorRequest] = lock.withLock {
+        let complete: [(request: NetworkInspectorRequest, bodiesAreText: Bool)] = lock.withLock {
             pruneLocked()
             return entries.filter { $0.sessionID == sessionID && !$0.responseBodyTruncated }
         }
-        .map(\.request)
+        .map { ($0.request, $0.bodiesAreText) }
         let masked = [NetworkSanitizer.redactedValue, "%3Credacted%3E", "%3credacted%3e"]
         var seen = Set<String>()
-        return complete.compactMap { request in
+        return complete.compactMap { request, bodiesAreText in
             let url = request.url.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !url.isEmpty,
                   // A saved URL with a masked value can't match the real request exactly, and a
@@ -350,7 +369,7 @@ public final class NetworkSessionHistory: @unchecked Sendable {
                   // A method the matcher can't name would become "any method".
                   let method = HTTPMethod(rawValue: request.method.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()),
                   // A body that can't be read would answer with nothing.
-                  let body = Self.answerText(request)
+                  let body = Self.answerText(request, bodiesAreText: bodiesAreText)
             else { return nil }
             let status = Int(request.statusCode.trimmingCharacters(in: .whitespacesAndNewlines))
             let key = [url, method.rawValue, status.map(String.init) ?? "", body].joined(separator: "\u{1F}")
@@ -419,16 +438,14 @@ public final class NetworkSessionHistory: @unchecked Sendable {
 
     // MARK: - Private
 
-    /// The text a rule answers with: the decrypted body when there is one, else the response read
-    /// in its declared or detected encoding. Nil when the response has bytes but no readable text.
-    static func answerText(_ request: NetworkInspectorRequest) -> String? {
+    /// The text a rule answers with: the decrypted body when there is one, else the response as text:
+    /// as saved when the capture already decoded it, otherwise its wire bytes read in their declared or
+    /// detected encoding. Nil when the response has bytes but no readable text.
+    static func answerText(_ request: NetworkInspectorRequest, bodiesAreText: Bool) -> String? {
         if !request.decryptedResponseBody.isEmpty { return request.decryptedResponseBody }
         let bytes = request.responseBodyBase64.flatMap { Data(base64Encoded: $0) } ?? Data(request.responseBody.utf8)
         if bytes.isEmpty { return "" }
-        // Bytes that read as UTF-8 without NULs are text already: what Android stores, decoded by
-        // its capture, though the Content-Type may still name the wire charset. Others (iOS keeps the
-        // wire bytes, so UTF-16 JSON) are read in their declared or detected encoding.
-        if !bytes.contains(0), let text = String(data: bytes, encoding: .utf8) { return text }
+        if bodiesAreText { return String(data: bytes, encoding: .utf8) }
         let contentType = request.responseHeaders.first { $0.key.caseInsensitiveCompare("Content-Type") == .orderedSame }?.value
         return NetworkSanitizer.decodedText(of: bytes, contentType: contentType)
     }

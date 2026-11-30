@@ -192,6 +192,18 @@ struct NetworkSessionHistoryTests {
         #expect(history.allRequests().map(\.id) == ["early", "late"])
     }
 
+    @Test func wireBytesAreReadInTheirDeclaredCharsetEvenWhenTheyAreValidUTF8() throws {
+        // C3 A9 is "é" in UTF-8 but "Ã©" in ISO-8859-1, the charset the response declares.
+        let history = history()
+        history.add(NetworkInspectorRequest(
+            id: "latin1", url: "https://a.test/latin1", method: "GET", statusCode: "200", startedAtMilliseconds: 1_000_000,
+            durationMilliseconds: 1, requestHeaders: [:], responseHeaders: ["Content-Type": "text/plain; charset=iso-8859-1"],
+            requestBody: Data(), responseBody: Data([0xC3, 0xA9])
+        ))
+        let rule = try #require(history.rewriteRules(sessionID: history.activeSessionID).first)
+        #expect(rule.responseBody == "Ã©")
+    }
+
     @Test func aMaskedURLOrAnUnnamedMethodBecomesNoRule() {
         let history = history()
         history.add(request("a"), sanitizer: .default)
@@ -228,7 +240,7 @@ struct NetworkSessionHistoryTests {
             id: "decoded", url: "https://a.test/decoded", method: "GET", statusCode: "200", startedAtMilliseconds: 1_000_000,
             durationMilliseconds: 1, requestHeaders: [:], responseHeaders: ["Content-Type": "application/json; charset=utf-16le"],
             requestBody: Data(), responseBody: Data(#"{"ok":false}"#.utf8)
-        ))
+        ), bodiesAreText: true)
         let rule = try #require(history.rewriteRules(sessionID: history.activeSessionID).first)
         #expect(rule.responseBody == #"{"ok":false}"#)
     }

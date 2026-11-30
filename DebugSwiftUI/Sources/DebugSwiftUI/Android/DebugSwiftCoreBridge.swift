@@ -98,7 +98,9 @@ enum DebugSwiftCoreBridge {
         case "history.add": ["added": NetworkSessionHistory.shared.add(
             inspectorRequest(input["record"] as? [String: Any] ?? [:]),
             requestBodyCut: input["requestBodyCut"] as? Bool ?? false,
-            responseBodyCut: input["responseBodyCut"] as? Bool ?? false
+            responseBodyCut: input["responseBodyCut"] as? Bool ?? false,
+            // Android's capture decodes bodies to text before they cross the bridge.
+            bodiesAreText: true
         )]
         case "history.sessions": ["json": NetworkSessionHistory.shared.sessionsJSON()]
         case "history.requests": ["json": NetworkSessionHistory.shared.requestsJSON(sessionID: input["sessionID"] as? String ?? "")]
