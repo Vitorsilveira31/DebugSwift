@@ -84,6 +84,12 @@ object AndroidDebugTools {
     internal const val PREFS = "debugswift.android"
     internal const val MAX_RECORDS = 500
     internal const val CLEAR_FAILED = "The request list could not be cleared."
+    /** How the OkHttp capture's notice for a body too large to keep starts. */
+    internal const val UNKEPT_BODY_PREFIX = "[DebugSwift: body"
+
+    /** Whether a captured body is the notice that stands in for one too large to keep. */
+    internal fun isUnkeptBodyNotice(text: String): Boolean =
+        text.startsWith(UNKEPT_BODY_PREFIX) && text.contains("not kept: larger than")
     internal const val DAY_MS = 24L * 60 * 60 * 1_000
     internal const val NETWORK_HISTORY_RETENTION_MS = 7 * DAY_MS
     internal const val MAX_WEBSOCKET_CONNECTIONS = 200
@@ -802,12 +808,13 @@ object AndroidDebugTools {
         // DebugSwiftCore keeps the list, as on iOS, and drops WebView rows past their limit first.
         storeCall("store.add", JSONObject().put("record", inspectorRecordJSON(record)))
         // Session History is DebugSwiftCore's too; it keeps HTTP requests that are not file downloads.
-        // It is told which bodies are partial: cut above, or read only in part by the capture.
-        val requestCut = masked.requestBody.length > 32_000 ||
-            (requestBytes > 0 && requestBody.toByteArray(Charsets.UTF_8).size < requestBytes)
+        // It is told which bodies are partial: cut above, or replaced by the capture's notice for a
+        // body too large to keep. Sizes are not compared: the wire size and the decoded text differ
+        // for UTF-16 and compressed bodies.
+        val requestCut = masked.requestBody.length > 32_000 || isUnkeptBodyNotice(requestBody)
         val answer = masked.decryptedResponseBody.ifEmpty { null }
-        val responseCut = if (answer != null) answer.length > 64_000 else masked.responseBody.length > 64_000 ||
-            (responseBytes > 0 && responseBody.toByteArray(Charsets.UTF_8).size < responseBytes)
+        val responseCut = if (answer != null) answer.length > 64_000
+            else masked.responseBody.length > 64_000 || isUnkeptBodyNotice(responseBody)
         historyCall("history.add", JSONObject()
             .put("record", inspectorRecordJSON(record))
             .put("requestBodyCut", requestCut)

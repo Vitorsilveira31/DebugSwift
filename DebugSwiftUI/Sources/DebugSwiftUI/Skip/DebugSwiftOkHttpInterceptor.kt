@@ -21,7 +21,7 @@ class DebugSwiftOkHttpInterceptor : Interceptor {
         const val INSPECTED_BODY_LIMIT = 1_000_000L
 
         fun tooLargeToKeep(size: Long?): String =
-            "[DebugSwift: body${size?.let { " of $it bytes" } ?: ""} not kept: larger than $INSPECTED_BODY_LIMIT bytes, too large to mask]"
+            "${AndroidDebugTools.UNKEPT_BODY_PREFIX}${size?.let { " of $it bytes" } ?: ""} not kept: larger than $INSPECTED_BODY_LIMIT bytes, too large to mask]"
     }
 
     override fun intercept(chain: Interceptor.Chain): Response {

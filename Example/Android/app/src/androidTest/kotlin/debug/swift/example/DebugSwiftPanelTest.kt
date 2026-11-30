@@ -602,6 +602,27 @@ class DebugSwiftPanelTest {
     }
 
     @Test
+    fun aCompleteUTF16RequestIsReplayableFromHistory() {
+        val marker = java.util.UUID.randomUUID().toString().take(8)
+        val client = okhttp3.OkHttpClient.Builder()
+            .addInterceptor(debug.swift.android.DebugSwiftOkHttpInterceptor())
+            .addInterceptor { chain ->
+                okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200).message("OK").body("{}".toResponseBody("application/json".toMediaType())).build()
+            }
+            .build()
+        // 22 bytes on the wire, 11 characters of text.
+        val body = """{"ok":true}""".toByteArray(Charsets.UTF_16LE).toRequestBody("application/json; charset=utf-16le".toMediaType())
+        client.newCall(okhttp3.Request.Builder().url("https://api.example.test/utf16-$marker").post(body).build()).execute().close()
+
+        val saved = org.json.JSONObject(AndroidDebugTools.networkInspectorSnapshotJSON("network_history")).getJSONArray("requests")
+        val id = (0 until saved.length()).map(saved::getJSONObject)
+            .first { it.getString("url").endsWith("utf16-$marker") }.getString("id")
+        val replay = AndroidDebugTools.replayNetworkSessionRequest(id)
+        assertTrue(replay, replay.startsWith("Request replay started"))
+    }
+
+    @Test
     fun savedHistoryComesBackFromDebugSwiftCoresFile() {
         val marker = java.util.UUID.randomUUID().toString().take(8)
         AndroidDebugTools.recordNetwork(
