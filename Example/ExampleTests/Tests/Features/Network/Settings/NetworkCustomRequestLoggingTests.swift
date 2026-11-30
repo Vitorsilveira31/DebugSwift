@@ -6,6 +6,7 @@
 //  that bypasses URLSession (gRPC, custom sockets, etc.).
 //
 
+import DebugSwiftCore
 import XCTest
 @testable import DebugSwift
 
@@ -42,18 +43,21 @@ final class NetworkCustomRequestLoggingTests: XCTestCase {
         )
 
         XCTAssertTrue(stored)
-        XCTAssertEqual(HttpDatasource.shared.httpModels.count, 1)
+        let requests = NetworkCaptureStore.shared.all()
+        XCTAssertEqual(requests.count, 1)
 
-        let model = HttpDatasource.shared.httpModels[0]
-        XCTAssertEqual(model.url, url)
-        XCTAssertEqual(model.method, "POST")
-        XCTAssertEqual(model.statusCode, "200")
-        XCTAssertEqual(model.mineType, "application/grpc")
-        XCTAssertEqual(model.requestHeaderFields?["grpc-accept-encoding"] as? String, "gzip")
-        XCTAssertNotNil(model.requestData)
-        XCTAssertNotNil(model.responseData)
-        XCTAssertNotNil(model.totalDuration)
-        XCTAssertTrue(model.isSuccess)
+        let request = requests[0]
+        XCTAssertEqual(request.url, url.absoluteString)
+        XCTAssertEqual(request.method, "POST")
+        XCTAssertEqual(request.statusCode, "200")
+        XCTAssertEqual(request.mimeType, "application/grpc")
+        XCTAssertEqual(request.requestHeaders["grpc-accept-encoding"], "gzip")
+        XCTAssertEqual(request.requestBody, "{\"id\":1}")
+        XCTAssertEqual(request.responseBody, "{\"name\":\"Test\"}")
+        XCTAssertGreaterThan(request.durationMilliseconds, 0)
+        XCTAssertEqual(Double(request.timestampMilliseconds), start.timeIntervalSince1970 * 1_000, accuracy: 1)
+        XCTAssertEqual(request.harCapture.startedDateTime.timeIntervalSince1970, start.timeIntervalSince1970, accuracy: 0.001)
+        XCTAssertTrue(request.isSuccess)
     }
 
     func testLogRequestMarksFailureWhenErrorProvided() {
@@ -71,9 +75,9 @@ final class NetworkCustomRequestLoggingTests: XCTestCase {
         )
 
         XCTAssertTrue(stored)
-        let model = HttpDatasource.shared.httpModels[0]
-        XCTAssertFalse(model.isSuccess)
-        XCTAssertEqual(model.statusCode, "500")
+        let request = NetworkCaptureStore.shared.all()[0]
+        XCTAssertFalse(request.isSuccess)
+        XCTAssertEqual(request.statusCode, "500")
     }
 
     func testLogRequestRespectsIgnoredURLs() {
@@ -84,7 +88,7 @@ final class NetworkCustomRequestLoggingTests: XCTestCase {
         )
 
         XCTAssertFalse(stored)
-        XCTAssertTrue(HttpDatasource.shared.httpModels.isEmpty)
+        XCTAssertEqual(NetworkCaptureStore.shared.count(), 0)
     }
 
     func testLogRequestRespectsOnlyURLs() {
@@ -99,7 +103,7 @@ final class NetworkCustomRequestLoggingTests: XCTestCase {
 
         XCTAssertTrue(storedAllowed)
         XCTAssertFalse(storedOther)
-        XCTAssertEqual(HttpDatasource.shared.httpModels.count, 1)
+        XCTAssertEqual(NetworkCaptureStore.shared.count(), 1)
     }
 
     func testLogRequestPostsReloadNotification() {
@@ -120,7 +124,6 @@ final class NetworkCustomRequestLoggingTests: XCTestCase {
             url: URL(string: "https://api.example.com/v1/ping")!
         )
 
-        let model = HttpDatasource.shared.httpModels[0]
-        XCTAssertEqual(model.totalDuration, "0.0000 (s)")
+        XCTAssertEqual(NetworkCaptureStore.shared.all()[0].durationMilliseconds, 0)
     }
 }

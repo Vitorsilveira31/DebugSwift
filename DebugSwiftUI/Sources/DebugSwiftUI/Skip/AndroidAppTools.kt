@@ -31,7 +31,7 @@ fun AndroidDebugTools.writeAgentSnapshot(): JSONObject {
     val packageInfo = runCatching { context.packageManager.getPackageInfo(context.packageName, 0) }.getOrNull()
     val build = packageInfo?.let { if (Build.VERSION.SDK_INT >= 28) it.longVersionCode else @Suppress("DEPRECATION") it.versionCode.toLong() }
     val network = JSONArray()
-    networkRecords.toList().filter { it.source == "http" }.takeLast(50).forEach { record ->
+    capturedRecords("http").takeLast(50).forEach { record ->
         network.put(JSONObject()
             .put("method", record.method)
             .put("url", record.url)

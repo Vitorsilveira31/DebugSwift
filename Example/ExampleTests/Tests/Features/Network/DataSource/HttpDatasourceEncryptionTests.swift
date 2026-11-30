@@ -240,7 +240,7 @@ final class HttpDatasourceEncryptionTests: XCTestCase {
         // Then
         XCTAssertTrue(firstResult)
         XCTAssertFalse(duplicateResult)
-        XCTAssertEqual(httpDataSource.httpModels.count, 1)
+        XCTAssertEqual(httpDataSource.store.count(), 1)
     }
 
     func testAddHttpRequest_afterRemovingRequestId_allowsSameRequestIdAgain() {
@@ -252,13 +252,12 @@ final class HttpDatasourceEncryptionTests: XCTestCase {
 
         // When
         XCTAssertTrue(httpDataSource.addHttpRequest(firstModel))
-        httpDataSource.remove(firstModel)
+        httpDataSource.store.remove(id: "request-1")
         let result = httpDataSource.addHttpRequest(nextModel)
 
         // Then
         XCTAssertTrue(result)
-        XCTAssertEqual(httpDataSource.httpModels.count, 1)
-        XCTAssertTrue(httpDataSource.httpModels.first === nextModel)
+        XCTAssertEqual(httpDataSource.store.all().map(\.id), ["request-1"])
     }
 
     func testAddHttpRequest_whenStorageExceedsLimit_evictsOldestRequest() {
@@ -281,9 +280,9 @@ final class HttpDatasourceEncryptionTests: XCTestCase {
 
         // Then
         XCTAssertTrue(result)
-        XCTAssertEqual(httpDataSource.httpModels.count, 10_000)
-        XCTAssertFalse(httpDataSource.httpModels.contains { $0 === firstModel })
-        XCTAssertTrue(httpDataSource.httpModels.last === nextModel)
+        XCTAssertEqual(httpDataSource.store.count(), 10_000)
+        XCTAssertFalse(httpDataSource.store.contains(id: "request-0"))
+        XCTAssertEqual(httpDataSource.store.all().last?.id, "request-10000")
     }
     
     private func makeHttpModel(url: String) -> HttpModel {

@@ -23,6 +23,8 @@ final class HttpModel: NSObject {
     var statusCode: String?
     var mineType: String?
     var startTime: String?
+    /// When the request started; `startTime` is the same moment as display text.
+    var startDate: Date?
     var endTime: String?
     var totalDuration: String?
     var isImage = false

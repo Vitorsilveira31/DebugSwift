@@ -601,7 +601,9 @@ final class WebViewNetworkMessageHandler: NSObject, WKScriptMessageHandler {
             model.url = URL(string: url)
             model.method = "NAVIGATION"
             model.statusCode = "200"
-            model.startTime = Date().formatted()
+            let startDate = Date()
+            model.startTime = startDate.formatted()
+            model.startDate = startDate
             model.endTime = Date().formatted()
             model.totalDuration = formatNavigationTiming(data["timing"] as? [String: Any])
             model.requestId = "nav_\(UUID().uuidString)"
@@ -802,6 +804,7 @@ final class WebViewNetworkMessageHandler: NSObject, WKScriptMessageHandler {
         if let startTime = requestInfo["startTime"] as? Date {
             let endTime = Date()
             model.startTime = startTime.formatted()
+            model.startDate = startTime
             model.endTime = endTime.formatted()
             model.totalDuration = String(format: "%.3f (s)", duration / 1000.0)
         }

@@ -6,12 +6,17 @@
 //  Copyright © 2023 apple. All rights reserved.
 //
 
+import DebugSwiftCore
 import Foundation
 
+/// Takes captured `HttpModel`s through the iOS-only steps (URL filters, decryption, the event bus and
+/// Session History) and stores them as rows in DebugSwiftCore's `NetworkCaptureStore`, the list
+/// Android fills as well.
 final class HttpDatasource: @unchecked Sendable {
     static let shared = HttpDatasource()
 
-    var httpModels: [HttpModel] = []
+    /// The captured requests, shared with Android.
+    var store: NetworkCaptureStore { .shared }
 
     func passesURLFilters(_ url: URL) -> Bool {
         if !DebugSwift.Network.shared.onlyURLs.isEmpty {
@@ -33,18 +38,14 @@ final class HttpDatasource: @unchecked Sendable {
             return false
         }
         
-        // Maximum number limit
-        if httpModels.count >= 10000 {
-            if !httpModels.isEmpty {
-                httpModels.remove(at: 0)
-            }
+        if model.requestId == nil {
+            model.requestId = UUID().uuidString
         }
-
         // Detect repeated
-        guard !httpModels.contains(where: { $0.requestId == model.requestId }) else {
+        guard let requestId = model.requestId, !store.contains(id: requestId) else {
             return false
         }
-        model.index = httpModels.count
+        model.index = store.count()
         
         // Check if decryption is enabled and try to decrypt response
         if DebugSwift.Network.shared.isDecryptionEnabled, let responseData = model.responseData {
@@ -65,7 +66,10 @@ final class HttpDatasource: @unchecked Sendable {
             }
         }
         
-        httpModels.append(model)
+        if model.isWebView {
+            store.webViewCapacity = Self.webViewCapacity(total: store.capacity)
+        }
+        guard store.add(model.inspectorRequest) else { return false }
         EventBusSubscriber.shared.publish(DebugEvent(
             timestamp: Date(),
             domain: .network,
@@ -81,15 +85,67 @@ final class HttpDatasource: @unchecked Sendable {
     }
 
     func removeAll() {
-        httpModels.removeAll()
+        store.removeAll()
     }
 
-    func remove(_ model: HttpModel) {
-        for (index, obj) in httpModels.reversed().enumerated() {
-            if obj.requestId == model.requestId {
-                httpModels.remove(at: index)
-            }
-        }
+    /// `DebugSwift.WKWebView.maxStoredRequests`, with an explicit 0 read as documented: no WebView
+    /// limit beyond the store's own capacity.
+    private static func webViewCapacity(total: Int) -> Int {
+        let saved = UserDefaults.standard.object(forKey: "DebugSwift.WKWebView.maxStoredRequests") as? Int
+        return saved == 0 ? total : DebugSwift.WKWebView.shared.maxStoredRequests
+    }
+}
+
+extension HttpModel {
+    /// Whether WKWebView capture recorded this request.
+    var isWebView: Bool {
+        responseHeaderFields?.first { $0.key.caseInsensitiveCompare("X-DebugSwift-Source") == .orderedSame }?.value as? String == "WKWebView"
+    }
+
+    /// The row DebugSwiftCore stores and the shared inspector lists, built as Android builds its rows.
+    var inspectorRequest: NetworkInspectorRequest {
+        let duration = Double((totalDuration ?? "0").replacingOccurrences(of: " (s)", with: "")) ?? 0
+        return NetworkInspectorRequest(
+            id: requestId ?? UUID().uuidString,
+            url: url?.absoluteString ?? "",
+            method: method ?? "GET",
+            statusCode: statusCode ?? "0",
+            startedAtMilliseconds: startedAtMilliseconds,
+            timestamp: startTime ?? "",
+            durationMilliseconds: Self.milliseconds(seconds: duration),
+            requestHeaders: Self.stringHeaders(requestHeaderFields),
+            responseHeaders: Self.stringHeaders(responseHeaderFields),
+            requestBody: requestData ?? Data(),
+            responseBody: responseData ?? Data(),
+            decryptedResponseBody: decryptedResponseData ?? Data(),
+            mimeType: mineType,
+            error: errorLocalizedDescription ?? errorDescription ?? "",
+            source: isWebView ? NetworkCaptureStore.webViewSource : NetworkCaptureStore.httpSource
+        )
+    }
+
+    /// Milliseconds as an `Int`; a duration no `Int` holds (a page can report any number) reads as 0.
+    private static func milliseconds(seconds: Double) -> Int {
+        Int(exactly: (seconds * 1_000).rounded()) ?? 0
+    }
+
+    private static func stringHeaders(_ headers: [String: Any]?) -> [String: String] {
+        (headers ?? [:]).mapValues { String(describing: $0) }
+    }
+
+    /// The start as milliseconds since 1970: `startDate` when capture set it, else `startTime` read
+    /// in the formats capture and Session History write, else now, the moment it was stored.
+    private var startedAtMilliseconds: Int64 {
+        let date = startDate ?? startTime.flatMap(Self.date(from:)) ?? Date()
+        return Int64((date.timeIntervalSince1970 * 1_000).rounded())
+    }
+
+    private static func date(from text: String) -> Date? {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        if let date = formatter.date(from: text) { return date }
+        return try? Date(text, strategy: Date.FormatStyle())
     }
 }
 

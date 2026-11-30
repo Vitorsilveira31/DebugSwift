@@ -503,6 +503,7 @@ public final class CustomHTTPProtocol: URLProtocol, @unchecked Sendable {
         let formattedDuration = String(format: "%.4f", durationDouble)
 
         model.startTime = "\(data.startTime.formatted())"
+        model.startDate = data.startTime
         model.endTime = "\(data.endTime.formatted())"
         model.totalDuration = "\(formattedDuration) (s)"
 

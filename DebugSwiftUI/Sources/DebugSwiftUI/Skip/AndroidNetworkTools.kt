@@ -27,17 +27,18 @@ import debug.swift.android.AndroidDebugTools.NetworkRecord
 
 fun AndroidDebugTools.exportHar(featureID: String = "network_history"): File? {
     val context = appContext ?: return null
-    val entries = org.json.JSONArray()
-    val records = when (featureID) {
-        "http" -> networkRecords.filter { it.source == "http" }
-        "graphql" -> networkRecords.filter { it.source == "http" && it.graphqlOperation.isNotBlank() }
-        "har_export" -> networkRecords.filter { it.source == "http" }
-        "webview_network" -> networkRecords.filter { it.source == "webview" }
-        "network_history" -> liveHistoryRecords()
-        else -> networkRecords.toList()
+    if (featureID != "network_history") {
+        // The live list is DebugSwiftCore's, shared with iOS, which writes its HAR too.
+        val json = storeCall("store.har", JSONObject().put("featureID", featureID)).optString("json")
+        if (json.isEmpty()) return null
+        val file = File(context.cacheDir, "debugswift-${System.currentTimeMillis()}.har")
+        file.writeText(json)
+        publishEvent("resources", "Exported ${capturedRecords(featureID).size} network requests to ${file.name}")
+        return file
     }
+    val entries = org.json.JSONArray()
     // DebugSwiftCore writes the HAR, as on iOS; the records are already masked.
-    records.forEach { record ->
+    liveHistoryRecords().forEach { record ->
         entries.put(
             org.json.JSONObject()
                 .put("method", record.method)
@@ -51,6 +52,7 @@ fun AndroidDebugTools.exportHar(featureID: String = "network_history"): File? {
                 .put("responseBody", record.responseBody)
         )
     }
+    if (entries.length() == 0) return null
     val reply = JSONObject(DebugSwiftCoreBridge.call("har.encode", JSONObject().put("records", entries).toString()))
     val file = File(context.cacheDir, "debugswift-${System.currentTimeMillis()}.har")
     file.writeText(reply.optString("json"))
@@ -210,12 +212,12 @@ internal fun AndroidDebugTools.networkSnapshot(featureID: String): String {
         return webSocketSnapshot()
     }
     if (featureID == "webview_network") {
-        val requests = networkRecords.filter { it.source == "webview" }.takeLast(30).asReversed()
+        val requests = capturedRecords("webview_network").takeLast(30).asReversed()
         return "Observed WebView hosts:\n" + webViewHosts.takeLast(30).joinToString("\n").ifEmpty { "No host app WebViews have reported activity." } +
             "\n\nRecorded navigation/resources:\n" + requests.joinToString("\n") { "${it.method} ${it.url}" }.ifEmpty { "Install DebugSwiftWebViewClient on host WebViews to record navigation and resource requests." }
     }
     if (featureID == "har_export") {
-        val count = networkRecords.count { it.source == "http" }
+        val count = capturedRecords("har_export").size
         return "Captured requests available for HAR export: $count\nUse Export to write a .har file into the app cache."
     }
     if (featureID == "network_encryption") {
@@ -224,12 +226,7 @@ internal fun AndroidDebugTools.networkSnapshot(featureID: String): String {
     val historyDescription = if (featureID == "network_history") {
         "Saved HTTP sessions: ${networkHistoryRecords.groupBy { it.sessionID }.size} · requests: ${networkHistoryRecords.size}\nHistory is retained for the last 7 days.\n"
     } else ""
-    val recordsForFeature = when (featureID) {
-        "graphql" -> networkRecords.filter { it.source == "http" && it.graphqlOperation.isNotBlank() }
-        "http" -> networkRecords.filter { it.source == "http" }
-        "network_history" -> liveHistoryRecords()
-        else -> networkRecords.toList()
-    }
+    val recordsForFeature = if (featureID == "network_history") liveHistoryRecords() else capturedRecords(featureID)
     val matchingRecords = recordsForFeature.filter { record ->
         val query = networkFilter.trim().lowercase()
         query.isEmpty() || listOf(record.url, record.method, record.requestBody, record.responseBody, record.graphqlOperation)
@@ -255,14 +252,10 @@ internal fun AndroidDebugTools.networkSnapshot(featureID: String): String {
 }
 
 fun AndroidDebugTools.networkInspectorSnapshotJSON(featureID: String): String {
-    val records = when (featureID) {
-        "webview_network" -> networkRecords.filter { it.source == "webview" }
-        "graphql" -> networkRecords.filter { it.source == "http" && it.graphqlOperation.isNotBlank() }
-        "har_export" -> networkRecords.filter { it.source == "http" }
-        "network_history" -> liveHistoryRecords()
-        else -> networkRecords.filter { it.source == "http" }
+    if (featureID != "network_history") {
+        return storeCall("store.snapshot", JSONObject().put("featureID", featureID)).optString("json", """{"requests":[]}""")
     }
-    return inspectorRowsJSON(records.takeLast(if (featureID == "network_history") MAX_NETWORK_HISTORY_RECORDS else MAX_RECORDS))
+    return inspectorRowsJSON(liveHistoryRecords().takeLast(MAX_NETWORK_HISTORY_RECORDS))
 }
 
 fun AndroidDebugTools.networkSessionHistorySnapshotJSON(): String {
@@ -403,14 +396,8 @@ fun AndroidDebugTools.performNetworkInspectorAction(featureID: String, actionID:
         return shareExport(file, context)
     }
 
-    val records = when (featureID) {
-        "webview_network" -> networkRecords.filter { it.source == "webview" }
-        "graphql" -> networkRecords.filter { it.source == "http" && it.graphqlOperation.isNotBlank() }
-        "har_export" -> networkRecords.filter { it.source == "http" }
-        "network_history" -> liveHistoryRecords()
-        else -> networkRecords.filter { it.source == "http" }
-    }
-    val record = records.firstOrNull { it.id == requestID }
+    val record = (if (featureID == "network_history") liveHistoryRecords() else capturedRecords(featureID))
+        .firstOrNull { it.id == requestID }
         ?: return "This request is no longer available."
 
     return when (actionID) {
@@ -424,7 +411,9 @@ fun AndroidDebugTools.performNetworkInspectorAction(featureID: String, actionID:
         }
         "delete" -> {
             if (featureID == "network_history") networkHistoryRecords.removeAll { it.id == record.id }
-            else networkRecords.removeAll { it.id == record.id }
+            else if (!storeCall("store.remove", JSONObject().put("id", record.id)).optBoolean("removed")) {
+                return "This request is no longer available."
+            }
             persistNetworkHistory()
             publishEvent("network", "Removed ${record.method} ${record.url}")
             "Request removed."
@@ -518,11 +507,7 @@ internal fun AndroidDebugTools.selectNetworkRequest(featureID: String, value: St
     if (featureID !in setOf("http", "graphql", "network_history")) {
         return "Request details are not available for $featureID."
     }
-    val records = when (featureID) {
-        "http" -> networkRecords.filter { it.source == "http" }
-        "graphql" -> networkRecords.filter { it.source == "http" && it.graphqlOperation.isNotBlank() }
-        else -> networkRecords.toList()
-    }
+    val records = if (featureID == "network_history") liveHistoryRecords() else capturedRecords(featureID)
     val matching = records.filter { record ->
         val query = networkFilter.trim().lowercase()
         query.isEmpty() || listOf(record.url, record.method, record.requestBody, record.responseBody, record.graphqlOperation)
@@ -554,6 +539,41 @@ internal fun AndroidDebugTools.selectNetworkRequest(featureID: String, value: St
             appendLine("\nDecrypted response body\n${selected.decryptedResponseBody}")
         }
     }
+}
+
+/** Calls one of DebugSwiftCore's `store.*` operations, the request list iOS keeps too. */
+internal fun AndroidDebugTools.storeCall(operation: String, arguments: JSONObject): JSONObject =
+    runCatching { JSONObject(DebugSwiftCoreBridge.call(operation, arguments.toString())) }.getOrElse { JSONObject() }
+
+/** The captured requests a feature lists, oldest first, read from DebugSwiftCore's `NetworkCaptureStore`. */
+internal fun AndroidDebugTools.capturedRecords(featureID: String): List<NetworkRecord> {
+    val json = storeCall("store.snapshot", JSONObject().put("featureID", featureID)).optString("json", """{"requests":[]}""")
+    val rows = runCatching { JSONObject(json).optJSONArray("requests") }.getOrNull() ?: return emptyList()
+    return (0 until rows.length()).map { recordFromRow(rows.getJSONObject(it)) }
+}
+
+/** A stored row as the Kotlin tools read records. Core keeps one value per header name. */
+internal fun AndroidDebugTools.recordFromRow(row: JSONObject): NetworkRecord {
+    fun headers(json: JSONObject?): Map<String, List<String>> =
+        json?.keys()?.asSequence()?.associateWith { listOf(json.optString(it)) }.orEmpty()
+    return NetworkRecord(
+        timestamp = row.optLong("timestampMilliseconds"),
+        method = row.optString("method"),
+        url = row.optString("url"),
+        status = row.optString("statusCode").toIntOrNull() ?: 0,
+        durationMs = row.optLong("durationMilliseconds"),
+        requestBytes = row.optLong("requestBytes"),
+        responseBytes = row.optLong("responseBytes"),
+        requestHeaders = headers(row.optJSONObject("requestHeaders")),
+        responseHeaders = headers(row.optJSONObject("responseHeaders")),
+        requestBody = row.optString("requestBody"),
+        responseBody = row.optString("responseBody"),
+        decryptedResponseBody = row.optString("decryptedResponseBody"),
+        error = row.optString("error"),
+        graphqlOperation = row.optString("graphqlOperation"),
+        source = row.optString("source", "http"),
+        id = row.optString("id")
+    )
 }
 
 /** Saved history inside the retention window: what every history read and action sees. */

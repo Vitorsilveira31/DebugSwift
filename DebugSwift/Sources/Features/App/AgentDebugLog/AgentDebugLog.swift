@@ -7,6 +7,7 @@
 //  Protocol: https://github.com/DebugSwift/skills/blob/main/skills/swift-agent-debug-log/SKILL.md
 //
 
+import DebugSwiftCore
 import Foundation
 import UIKit
 
@@ -278,13 +279,13 @@ final class AgentDebugLog: @unchecked Sendable {
         let logPath = currentLogPath()
         let info = Bundle.main.infoDictionary ?? [:]
         let sanitizer = DebugSwift.Network.shared.sanitizer
-        let requests = HttpDatasource.shared.httpModels.suffix(AgentSnapshot.defaultRequestLimit).map { model in
+        let requests = NetworkCaptureStore.shared.all().suffix(AgentSnapshot.defaultRequestLimit).map { request in
             AgentSnapshot.Request(
-                method: model.method ?? "GET",
-                url: sanitizer.sanitize(url: model.url?.absoluteString ?? ""),
-                status: Int(model.statusCode ?? "") ?? 0,
-                durationMs: Self.milliseconds(fromDuration: model.totalDuration),
-                error: model.errorLocalizedDescription ?? model.errorDescription
+                method: request.method,
+                url: sanitizer.sanitize(url: request.url),
+                status: Int(request.statusCode) ?? 0,
+                durationMs: request.durationMilliseconds,
+                error: request.error.isEmpty ? nil : request.error
             )
         }
         var metrics: [String: Double] = ["cpuPercent": BatteryMonitor.currentCPUUsage()]

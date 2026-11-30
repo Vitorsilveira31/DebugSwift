@@ -443,6 +443,7 @@ extension DebugSwift {
             let start = startTime ?? endTime
             let duration = abs(endTime.timeIntervalSince1970 - start.timeIntervalSince1970)
             model.startTime = "\(start.formatted())"
+            model.startDate = start
             model.endTime = "\(endTime.formatted())"
             model.totalDuration = String(format: "%.4f (s)", duration)
 

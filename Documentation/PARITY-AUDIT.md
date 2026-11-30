@@ -125,6 +125,20 @@ and forwarded loads.
 Before the fix, injection rules were applied only by the OkHttp interceptor; on iOS a URL protocol
 applies them to every session.
 
+## One request list (in progress)
+
+The live request list is DebugSwiftCore's `NetworkCaptureStore` on both platforms. iOS turns each
+captured `HttpModel` into a `NetworkInspectorRequest` row and stores it there; Android stores the
+rows its OkHttp, WebView and Foundation capture build, through the `store.*` operations of
+`DebugSwiftCoreBridge`. The HTTP, GraphQL, WebView and HAR screens, delete and clear, HAR export,
+cURL, the request log, the agent snapshot and the floating button's count read that one list, so
+both platforms filter, cap and export it with the same rules: a GraphQL row is one whose request
+body carries an operation, and WebView rows past their limit go first, never pushing out an HTTP
+row. Android keeps 500 rows and iOS 10,000.
+
+Still kept per platform, to move next: the saved session history (SwiftData on iOS, a JSON file on
+Android) and the request thresholds.
+
 ## Data plumbing (done)
 
 Completed `DebugSwiftCore.NetworkRecord`s are fed into the Kotlin network store over JNI, so the
