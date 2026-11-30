@@ -54,6 +54,9 @@ public final class NetworkSessionHistory: @unchecked Sendable {
         let responseBytes: Int
         /// Whether the saved request body is a cut copy, so it can't be sent again.
         let requestBodyTruncated: Bool
+        /// Whether the response the Response Modifier would answer with (decrypted when there is one)
+        /// is a cut copy, so it can't become a rule.
+        let responseBodyTruncated: Bool
 
         init(sessionID: String, request: NetworkInspectorRequest) {
             func bytes(_ base64: String?, _ text: String) -> Data {
@@ -73,7 +76,12 @@ public final class NetworkSessionHistory: @unchecked Sendable {
             let fullRequestBody = request.requestBodyBase64.flatMap { Data(base64Encoded: $0) } ?? Data(request.requestBody.utf8)
             requestBody = NetworkSessionHistory.truncated(fullRequestBody)
             requestBodyTruncated = requestBody.count < fullRequestBody.count
-            responseBody = bytes(request.responseBodyBase64, request.responseBody)
+            let fullResponse = request.responseBodyBase64.flatMap { Data(base64Encoded: $0) } ?? Data(request.responseBody.utf8)
+            let fullDecrypted = request.decryptedResponseBodyBase64.flatMap { Data(base64Encoded: $0) }
+                ?? Data(request.decryptedResponseBody.utf8)
+            responseBody = NetworkSessionHistory.truncated(fullResponse)
+            let answer = fullDecrypted.isEmpty ? fullResponse : fullDecrypted
+            responseBodyTruncated = answer.count > NetworkSessionHistory.bodyLimit
             decryptedResponseBody = bytes(request.decryptedResponseBodyBase64, request.decryptedResponseBody)
             mimeType = request.mimeType
             error = request.error
@@ -311,8 +319,9 @@ public final class NetworkSessionHistory: @unchecked Sendable {
 
     /// Response Modifier rules that answer each distinct request of a session as it was answered,
     /// matching its URL and method: exactly, or with a wildcard where the URL had a masked value.
-    /// Left out: requests whose method the matcher can't name, and masked URLs that got different
-    /// answers, since a wildcard could then answer one value with another's response.
+    /// Left out: requests whose method the matcher can't name, responses saved only in part, and
+    /// masked URLs that got different answers, since a wildcard could then answer one value with
+    /// another's response.
     public func rewriteRules(sessionID: String) -> [ResponseBodyRewriteRule] {
         struct Candidate {
             let pattern: String
@@ -322,7 +331,13 @@ public final class NetworkSessionHistory: @unchecked Sendable {
             let isMasked: Bool
         }
         let masked = [NetworkSanitizer.redactedValue, "%3Credacted%3E", "%3credacted%3e"]
-        let candidates: [Candidate] = requests(sessionID: sessionID).compactMap { request in
+        // A response saved only in part would answer with broken content; it makes no rule.
+        let complete: [NetworkInspectorRequest] = lock.withLock {
+            pruneLocked()
+            return entries.filter { $0.sessionID == sessionID && !$0.responseBodyTruncated }
+        }
+        .map(\.request)
+        let candidates: [Candidate] = complete.compactMap { request in
             let url = request.url.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !url.isEmpty,
                   // A method the matcher can't name would become "any method"; leave it out.

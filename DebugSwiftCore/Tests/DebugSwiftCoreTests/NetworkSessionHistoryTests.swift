@@ -208,6 +208,15 @@ struct NetworkSessionHistoryTests {
         #expect("https://a.test/a?token=secret".matches(wildcardPattern: rule.urlPattern, strategy: .full))
     }
 
+    @Test func aResponseSavedOnlyInPartBecomesNoRule() {
+        let history = history()
+        let large = #"{"text":""# + String(repeating: "x", count: 70_000) + #""}"#
+        history.add(request("big", contentType: "application/json", body: large))
+        history.add(request("small"))
+        let rules = history.rewriteRules(sessionID: history.activeSessionID)
+        #expect(rules.map(\.urlPattern) == ["https://a.test/small?token=secret"])
+    }
+
     @Test func aMaskedURLWithTwoDifferentAnswersBecomesNoRule() {
         let history = history()
         func get(_ id: String, token: String, body: String) -> NetworkInspectorRequest {
