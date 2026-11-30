@@ -6,6 +6,7 @@
 //  Copyright © 2023 apple. All rights reserved.
 //
 
+import DebugSwiftCore
 import UIKit
 import SwiftUI
 
@@ -149,7 +150,7 @@ class FloatBallView: UIView {
         // Only update if showing to avoid unnecessary work
         guard isShowing else { return }
         
-        let httpCount = HttpDatasource.shared.httpModels.count
+        let httpCount = NetworkCaptureStore.shared.count()
         let webSocketCount = WebSocketDataSource.shared.getAllConnections().count
         let totalCount = httpCount + webSocketCount
         

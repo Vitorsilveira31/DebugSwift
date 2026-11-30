@@ -106,7 +106,6 @@ object AndroidDebugTools {
     internal val persistenceExecutor = Executors.newSingleThreadExecutor { task ->
         Thread(task, "DebugSwiftHistory").apply { isDaemon = true }
     }
-    internal val networkRecords = CopyOnWriteArrayList<NetworkRecord>()
     internal val networkHistoryRecords = CopyOnWriteArrayList<NetworkRecord>()
     @Volatile internal var currentNetworkSessionID = UUID.randomUUID().toString()
     internal val webSocketRecords = CopyOnWriteArrayList<String>()
@@ -357,6 +356,8 @@ object AndroidDebugTools {
         networkHistoryRetentionMs = applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getLong(HISTORY_RETENTION_KEY, NETWORK_HISTORY_RETENTION_MS)
         loadNetworkHistory(applicationContext)
+        // The live request list is DebugSwiftCore's; Android keeps fewer rows than iOS to bound memory.
+        storeCall("store.configure", JSONObject().put("capacity", MAX_RECORDS).put("webViewCapacity", webViewMaxStoredRequests))
         loadCrashHistory(applicationContext)
         registerLifecycleCallbacks(applicationContext)
         seedForegroundActivity()
@@ -800,10 +801,8 @@ object AndroidDebugTools {
                 error, graphOperation, source
             )
         rememberReplayRequest(record.id, ReplayRequest(url, requestHeaders, requestBody))
-        networkRecords.add(record)
-        // The WebView limit first, so a new WebView record does not push out an HTTP one.
-        if (source == "webview") trimWebViewRecords()
-        trim(networkRecords)
+        // DebugSwiftCore keeps the list, as on iOS, and drops WebView rows past their limit first.
+        storeCall("store.add", JSONObject().put("record", inspectorRecordJSON(record)))
         if (isPersistableNetworkRecord(record)) {
             networkHistoryRecords.add(record)
             trimNetworkHistory()
@@ -984,20 +983,20 @@ object AndroidDebugTools {
     internal fun clear(featureID: String): String {
         when (featureID) {
             "http" -> {
-                networkRecords.removeAll { it.source == "http" }
+                storeCall("store.clear", JSONObject().put("featureID", "http"))
                 networkFilter = ""
                 persistNetworkHistory()
                 publishEvent("network", "HTTP history cleared")
                 return "HTTP history cleared."
             }
             "graphql" -> {
-                networkRecords.removeAll { it.graphqlOperation.isNotBlank() }
+                storeCall("store.clear", JSONObject().put("featureID", "graphql"))
                 persistNetworkHistory()
                 publishEvent("network", "GraphQL history cleared")
                 return "GraphQL history cleared."
             }
             "webview_network" -> {
-                networkRecords.removeAll { it.source == "webview" }
+                storeCall("store.clear", JSONObject().put("featureID", "webview_network"))
                 webViewHosts.clear()
                 persistNetworkHistory()
                 publishEvent("network", "WebView history cleared")
@@ -1007,7 +1006,7 @@ object AndroidDebugTools {
                 return clearWebSocketHistory()
             }
             "har_export" -> {
-                networkRecords.removeAll { it.source == "http" }
+                storeCall("store.clear", JSONObject().put("featureID", "http"))
                 networkFilter = ""
                 persistNetworkHistory()
                 publishEvent("network", "HTTP history cleared")
@@ -1439,12 +1438,7 @@ object AndroidDebugTools {
 
     /** Keeps the newest `webViewMaxStoredRequests` WebView records; HTTP records are not affected. */
     internal fun trimWebViewRecords() {
-        val webView = networkRecords.filter { it.source == "webview" }
-        val excess = webView.size - webViewMaxStoredRequests
-        if (excess > 0) {
-            val dropped = webView.take(excess).map { it.id }.toSet()
-            networkRecords.removeAll { it.id in dropped }
-        }
+        storeCall("store.configure", JSONObject().put("webViewCapacity", webViewMaxStoredRequests))
     }
     @Volatile internal var strictModeFlashScreen = false
     @Volatile internal var strictModeLog = false

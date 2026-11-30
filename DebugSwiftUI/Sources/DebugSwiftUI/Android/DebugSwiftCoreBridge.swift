@@ -29,6 +29,15 @@ import SkipFuse
 ///   inspector's `{"requests": [...]}`.
 /// - `network.log`: `{record}`, one record as for `network.rows`; answers `{text}`, the request log
 ///   the inspector copies.
+/// - `store.add`: `{record}`, one record as for `network.rows`; adds it to `NetworkCaptureStore`, the
+///   request list iOS keeps too, and answers `{added}`.
+/// - `store.snapshot`: `{featureID}`; answers `{json}`, the inspector's `{"requests": [...]}` for
+///   that feature, oldest first.
+/// - `store.request`: `{id}`; answers `{record}`, the stored row as the inspector decodes it, or `{}`.
+/// - `store.remove`: `{id}`; answers `{removed}`.
+/// - `store.clear`: `{featureID}`; removes the rows that feature lists and answers `{count}`.
+/// - `store.har`: `{featureID}`; answers `{json}`, a HAR 1.2 log of that feature, or "" when empty.
+/// - `store.configure`: `{capacity?, webViewCapacity?}`; how many rows, and WebView rows, are kept.
 enum DebugSwiftCoreBridge {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var sanitizer = NetworkSanitizer.default
@@ -63,11 +72,32 @@ enum DebugSwiftCoreBridge {
         case "agent.snapshot": ["json": agentSnapshot(input)]
         case "network.rows": ["json": NetworkInspectorRequest.snapshotJSON((input["records"] as? [[String: Any]] ?? []).map(inspectorRequest))]
         case "network.log": ["text": inspectorRequest(input["record"] as? [String: Any] ?? [:]).log]
+        case "store.add": ["added": NetworkCaptureStore.shared.add(inspectorRequest(input["record"] as? [String: Any] ?? [:]))]
+        case "store.snapshot": ["json": NetworkCaptureStore.shared.snapshotJSON(featureID: input["featureID"] as? String ?? "http")]
+        case "store.request": ["record": storedRequest(input["id"] as? String ?? "")]
+        case "store.remove": ["removed": NetworkCaptureStore.shared.remove(id: input["id"] as? String ?? "") != nil]
+        case "store.clear": ["count": NetworkCaptureStore.shared.clear(featureID: input["featureID"] as? String ?? "http")]
+        case "store.har": ["json": NetworkCaptureStore.shared.harJSON(featureID: input["featureID"] as? String ?? "http") ?? ""]
+        case "store.configure": configureStore(input)
         default: ["error": "Unknown DebugSwiftCore operation: \(operation)."]
         }
         guard let data = try? JSONSerialization.data(withJSONObject: output),
               let text = String(data: data, encoding: .utf8) else { return #"{"error":"The reply could not be encoded."}"# }
         return text
+    }
+
+    private static func storedRequest(_ id: String) -> [String: Any] {
+        guard let request = NetworkCaptureStore.shared.request(id: id),
+              let data = try? JSONEncoder().encode(request),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
+        return object
+    }
+
+    private static func configureStore(_ input: [String: Any]) -> [String: Any] {
+        let store = NetworkCaptureStore.shared
+        if let capacity = (input["capacity"] as? NSNumber)?.intValue { store.capacity = capacity }
+        if let capacity = (input["webViewCapacity"] as? NSNumber)?.intValue { store.webViewCapacity = capacity }
+        return ["capacity": store.capacity, "webViewCapacity": store.webViewCapacity]
     }
 
     private static func configure(_ input: [String: Any]) -> [String: Any] {

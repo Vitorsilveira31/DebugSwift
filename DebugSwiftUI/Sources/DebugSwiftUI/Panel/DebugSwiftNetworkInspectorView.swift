@@ -1061,7 +1061,11 @@ extension DebugSwiftRuntime {
     @MainActor
     static func networkInspectorSnapshot(featureID: String) -> String {
         #if os(Android)
-        return DebugSwiftNativeBridge.networkInspectorSnapshot(featureID)
+        // Saved history still lives in the Android runtime; the live list is DebugSwiftCore's.
+        if featureID == "network_history" {
+            return DebugSwiftNativeBridge.networkInspectorSnapshot(featureID)
+        }
+        return NetworkCaptureStore.shared.snapshotJSON(featureID: featureID)
         #elseif os(iOS)
         prepareIOSDebugger()
         return DebugSwift.Network.shared.sharedInspectorSnapshotJSON(featureID: featureID)

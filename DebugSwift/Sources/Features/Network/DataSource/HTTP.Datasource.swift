@@ -6,12 +6,17 @@
 //  Copyright © 2023 apple. All rights reserved.
 //
 
+import DebugSwiftCore
 import Foundation
 
+/// Takes captured `HttpModel`s through the iOS-only steps (URL filters, decryption, the event bus and
+/// Session History) and stores them as rows in DebugSwiftCore's `NetworkCaptureStore`, the list
+/// Android fills as well.
 final class HttpDatasource: @unchecked Sendable {
     static let shared = HttpDatasource()
 
-    var httpModels: [HttpModel] = []
+    /// The captured requests, shared with Android.
+    var store: NetworkCaptureStore { .shared }
 
     func passesURLFilters(_ url: URL) -> Bool {
         if !DebugSwift.Network.shared.onlyURLs.isEmpty {
@@ -33,18 +38,14 @@ final class HttpDatasource: @unchecked Sendable {
             return false
         }
         
-        // Maximum number limit
-        if httpModels.count >= 10000 {
-            if !httpModels.isEmpty {
-                httpModels.remove(at: 0)
-            }
+        if model.requestId == nil {
+            model.requestId = UUID().uuidString
         }
-
         // Detect repeated
-        guard !httpModels.contains(where: { $0.requestId == model.requestId }) else {
+        guard let requestId = model.requestId, !store.contains(id: requestId) else {
             return false
         }
-        model.index = httpModels.count
+        model.index = store.count()
         
         // Check if decryption is enabled and try to decrypt response
         if DebugSwift.Network.shared.isDecryptionEnabled, let responseData = model.responseData {
@@ -65,7 +66,10 @@ final class HttpDatasource: @unchecked Sendable {
             }
         }
         
-        httpModels.append(model)
+        if model.isWebView {
+            store.webViewCapacity = DebugSwift.WKWebView.shared.maxStoredRequests
+        }
+        guard store.add(model.inspectorRequest) else { return false }
         EventBusSubscriber.shared.publish(DebugEvent(
             timestamp: Date(),
             domain: .network,
@@ -81,15 +85,47 @@ final class HttpDatasource: @unchecked Sendable {
     }
 
     func removeAll() {
-        httpModels.removeAll()
+        store.removeAll()
+    }
+}
+
+extension HttpModel {
+    /// Whether WKWebView capture recorded this request.
+    var isWebView: Bool {
+        responseHeaderFields?.first { $0.key.caseInsensitiveCompare("X-DebugSwift-Source") == .orderedSame }?.value as? String == "WKWebView"
     }
 
-    func remove(_ model: HttpModel) {
-        for (index, obj) in httpModels.reversed().enumerated() {
-            if obj.requestId == model.requestId {
-                httpModels.remove(at: index)
-            }
-        }
+    /// The row DebugSwiftCore stores and the shared inspector lists, built as Android builds its rows.
+    var inspectorRequest: NetworkInspectorRequest {
+        let duration = Double((totalDuration ?? "0").replacingOccurrences(of: " (s)", with: "")) ?? 0
+        return NetworkInspectorRequest(
+            id: requestId ?? UUID().uuidString,
+            url: url?.absoluteString ?? "",
+            method: method ?? "GET",
+            statusCode: statusCode ?? "0",
+            startedAtMilliseconds: Self.milliseconds(from: startTime),
+            timestamp: startTime ?? "",
+            durationMilliseconds: Int((duration * 1_000).rounded()),
+            requestHeaders: Self.stringHeaders(requestHeaderFields),
+            responseHeaders: Self.stringHeaders(responseHeaderFields),
+            requestBody: requestData ?? Data(),
+            responseBody: responseData ?? Data(),
+            decryptedResponseBody: decryptedResponseData ?? Data(),
+            mimeType: mineType,
+            error: errorLocalizedDescription ?? errorDescription ?? "",
+            source: isWebView ? NetworkCaptureStore.webViewSource : NetworkCaptureStore.httpSource
+        )
+    }
+
+    private static func stringHeaders(_ headers: [String: Any]?) -> [String: String] {
+        (headers ?? [:]).mapValues { String(describing: $0) }
+    }
+
+    private static func milliseconds(from value: String?) -> Int64 {
+        guard let value else { return 0 }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        return Int64((formatter.date(from: value)?.timeIntervalSince1970 ?? 0) * 1_000)
     }
 }
 
