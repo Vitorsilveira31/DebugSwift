@@ -135,9 +135,9 @@ public final class NetworkSessionHistory: @unchecked Sendable {
     // MARK: - Setup
 
     /// Reads the saved requests from `directory`, drops the expired ones and rewrites the file.
-    /// Call at launch, after `configure`, whose retention decides what expired, and before anything
-    /// is added. Opening again writes what is pending first, then reads the file back and keeps any
-    /// request added meanwhile; the running session stays the same.
+    /// Call at launch, after `configure`, whose retention decides what expired, off the main thread:
+    /// it reads and decodes the whole file. Requests added before or while it runs are kept. Opening
+    /// again writes what is pending first, then reads the file back; the session stays the same.
     public func open(directory: URL) {
         lock.withLock { if pendingWrites > 0 { scheduleWriteLocked() } }
         writeQueue.sync {}
@@ -385,8 +385,9 @@ public final class NetworkSessionHistory: @unchecked Sendable {
     /// Writes the current entries in the background, replacing the file whole, expired ones left out.
     /// Lock held.
     private func scheduleWriteLocked() {
-        pendingWrites = 0
+        // Before `open` there is no file yet; the requests stay pending and `open` writes them.
         guard let url = fileURL else { return }
+        pendingWrites = 0
         pruneLocked()
         let file = File(requests: entries)
         writeQueue.async {

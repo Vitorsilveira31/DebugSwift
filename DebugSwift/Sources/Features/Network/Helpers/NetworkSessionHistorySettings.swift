@@ -39,7 +39,8 @@ enum NetworkSessionHistorySettings {
             retentionDays: retentionDaysPreference,
             batchSize: batchSizePreference
         )
-        _ = opened
+        // Reading the file can take a while; requests captured meanwhile are kept when it lands.
+        DispatchQueue.global(qos: .utility).async { _ = opened }
     }
 
     /// Turns saving on or off, as the `.networkSessionPersistence` beta feature asks.

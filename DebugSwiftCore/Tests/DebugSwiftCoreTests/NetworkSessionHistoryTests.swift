@@ -149,6 +149,16 @@ struct NetworkSessionHistoryTests {
         #expect(history.request(id: "kept") != nil)
     }
 
+    @Test func keepsRequestsAddedBeforeTheFileOpens() throws {
+        let folder = directory()
+        let history = history()
+        history.add(request("early"))
+        history.open(directory: folder)
+        history.flush()
+        let file = try String(contentsOf: folder.appendingPathComponent(NetworkSessionHistory.fileName), encoding: .utf8)
+        #expect(file.contains("early"))
+    }
+
     @Test func opensWithTheConfiguredRetention() {
         let now = 30 * Self.day
         let folder = directory()
