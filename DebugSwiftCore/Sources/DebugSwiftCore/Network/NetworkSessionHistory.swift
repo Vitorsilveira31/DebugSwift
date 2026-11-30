@@ -330,66 +330,38 @@ public final class NetworkSessionHistory: @unchecked Sendable {
     }
 
     /// Response Modifier rules that answer each distinct request of a session as it was answered,
-    /// matching its URL and method: exactly, or with a wildcard where the URL had a masked value.
-    /// Left out: requests whose method the matcher can't name, responses saved only in part, and
-    /// masked URLs that got different answers, since a wildcard could then answer one value with
-    /// another's response.
+    /// matching its exact URL and method. Left out: URLs with a masked value (a credential in the
+    /// query), methods the matcher can't name, responses saved only in part or unreadable.
     public func rewriteRules(sessionID: String) -> [ResponseBodyRewriteRule] {
-        struct Candidate {
-            let pattern: String
-            let method: HTTPMethod
-            let status: Int?
-            let body: String
-            let isMasked: Bool
-        }
-        let masked = [NetworkSanitizer.redactedValue, "%3Credacted%3E", "%3credacted%3e"]
         // A response saved only in part would answer with broken content; it makes no rule.
         let complete: [NetworkInspectorRequest] = lock.withLock {
             pruneLocked()
             return entries.filter { $0.sessionID == sessionID && !$0.responseBodyTruncated }
         }
         .map(\.request)
-        let candidates: [Candidate] = complete.compactMap { request in
+        let masked = [NetworkSanitizer.redactedValue, "%3Credacted%3E", "%3credacted%3e"]
+        var seen = Set<String>()
+        return complete.compactMap { request in
             let url = request.url.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !url.isEmpty,
-                  // A method the matcher can't name would become "any method"; leave it out.
+                  // A saved URL with a masked value can't match the real request exactly, and a
+                  // wildcard could answer one user's request with another's response.
+                  !masked.contains(where: { url.contains($0) }),
+                  // A method the matcher can't name would become "any method".
                   let method = HTTPMethod(rawValue: request.method.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()),
-                  // A body that isn't UTF-8 (UTF-16 JSON) is read in its own encoding; one that can't
-                  // be read would answer with nothing, so it makes no rule.
+                  // A body that can't be read would answer with nothing.
                   let body = Self.answerText(request)
             else { return nil }
-            // Saved URLs are masked; a masked value becomes a wildcard so the rule still answers
-            // the real request without the credential being kept.
-            return Candidate(
-                pattern: masked.reduce(url) { $0.replacingOccurrences(of: $1, with: "*") },
-                method: method,
-                status: Int(request.statusCode.trimmingCharacters(in: .whitespacesAndNewlines)),
-                body: body,
-                isMasked: masked.contains { url.contains($0) }
-            )
-        }
-        // A wildcard can't tell masked values apart: when one pattern got different answers (two
-        // tokens, two users), any rule could answer for the wrong one, so none is made.
-        var answers: [String: Set<String>] = [:]
-        for candidate in candidates where candidate.isMasked {
-            answers["\(candidate.method.rawValue) \(candidate.pattern)", default: []]
-                .insert("\(candidate.status.map(String.init) ?? "")\u{1F}\(candidate.body)")
-        }
-        var seen = Set<String>()
-        return candidates.compactMap { candidate in
-            if candidate.isMasked, answers["\(candidate.method.rawValue) \(candidate.pattern)", default: []].count > 1 {
-                return nil
-            }
-            let key = [candidate.pattern, candidate.method.rawValue, candidate.status.map(String.init) ?? "", candidate.body]
-                .joined(separator: "\u{1F}")
+            let status = Int(request.statusCode.trimmingCharacters(in: .whitespacesAndNewlines))
+            let key = [url, method.rawValue, status.map(String.init) ?? "", body].joined(separator: "\u{1F}")
             guard seen.insert(key).inserted else { return nil }
             return ResponseBodyRewriteRule(
-                urlPattern: candidate.pattern,
-                responseBody: candidate.body,
-                responseStatusCode: candidate.status,
-                httpMethod: candidate.method,
+                urlPattern: url,
+                responseBody: body,
+                responseStatusCode: status,
+                httpMethod: method,
                 isEnabled: true,
-                matchType: candidate.isMasked ? .wildcard : .exact
+                matchType: .exact
             )
         }
     }

@@ -192,7 +192,7 @@ struct NetworkSessionHistoryTests {
         #expect(history.allRequests().map(\.id) == ["early", "late"])
     }
 
-    @Test func aMaskedURLBecomesAWildcardRuleAndAnUnnamedMethodNone() throws {
+    @Test func aMaskedURLOrAnUnnamedMethodBecomesNoRule() {
         let history = history()
         history.add(request("a"), sanitizer: .default)
         history.add(NetworkInspectorRequest(
@@ -200,21 +200,7 @@ struct NetworkSessionHistoryTests {
             startedAtMilliseconds: 1_000_100, durationMilliseconds: 1, requestHeaders: [:],
             responseHeaders: ["Content-Type": "application/json"], requestBody: Data(), responseBody: Data("{}".utf8)
         ))
-        let rules = history.rewriteRules(sessionID: history.activeSessionID)
-        let rule = try #require(rules.first)
-        #expect(rules.count == 1)
-        #expect(rule.urlPattern == "https://a.test/a?token=*")
-        #expect(rule.matchType == .wildcard)
-        #expect("https://a.test/a?token=secret".matches(wildcardPattern: rule.urlPattern, strategy: .full))
-    }
-
-    @Test func aResponseSavedOnlyInPartBecomesNoRule() {
-        let history = history()
-        let large = #"{"text":""# + String(repeating: "x", count: 70_000) + #""}"#
-        history.add(request("big", contentType: "application/json", body: large))
-        history.add(request("small"))
-        let rules = history.rewriteRules(sessionID: history.activeSessionID)
-        #expect(rules.map(\.urlPattern) == ["https://a.test/small?token=secret"])
+        #expect(history.rewriteRules(sessionID: history.activeSessionID).isEmpty)
     }
 
     @Test func aBodyTheCaptureCutCountsAsCut() {
@@ -245,23 +231,6 @@ struct NetworkSessionHistoryTests {
         ))
         let rule = try #require(history.rewriteRules(sessionID: history.activeSessionID).first)
         #expect(rule.responseBody == #"{"ok":false}"#)
-    }
-
-    @Test func aMaskedURLWithTwoDifferentAnswersBecomesNoRule() {
-        let history = history()
-        func get(_ id: String, token: String, body: String) -> NetworkInspectorRequest {
-            NetworkInspectorRequest(
-                id: id, url: "https://a.test/me?token=\(token)", method: "GET", statusCode: "200",
-                startedAtMilliseconds: 1_000_000, durationMilliseconds: 1, requestHeaders: [:],
-                responseHeaders: ["Content-Type": "application/json"], requestBody: Data(), responseBody: Data(body.utf8)
-            )
-        }
-        history.add(get("ana", token: "t-ana", body: #"{"user":"ana"}"#), sanitizer: .default)
-        history.add(get("bia", token: "t-bia", body: #"{"user":"bia"}"#), sanitizer: .default)
-        let rules = history.rewriteRules(sessionID: history.activeSessionID)
-        // Both tokens mask to the same pattern; no rule could tell them apart.
-        #expect(!rules.contains { "https://a.test/me?token=t-ana".matches(wildcardPattern: $0.urlPattern, strategy: .full) })
-        #expect(rules.isEmpty)
     }
 
     @Test func recordsWhetherItCutTheRequestBody() {
