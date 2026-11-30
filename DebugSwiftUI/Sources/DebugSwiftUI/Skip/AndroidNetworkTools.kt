@@ -67,16 +67,17 @@ internal fun AndroidDebugTools.historyCall(operation: String, arguments: JSONObj
 internal fun AndroidDebugTools.historyRecords(): List<NetworkRecord> = recordsFromJSON(historyCall("history.all").optString("json"))
 
 /**
- * Opens Session History in the app's files folder. The file an earlier version wrote is deleted:
- * DebugSwiftCore keeps its own, in the format iOS writes.
+ * Opens Session History in the app's files folder. The settings apply at once, so requests captured
+ * at launch are kept; the file is read on the persistence executor and merged with them. The file an
+ * earlier version wrote is deleted: DebugSwiftCore keeps its own, in the format iOS writes.
  */
 internal fun AndroidDebugTools.openNetworkHistory(context: Context, retentionDays: Int) {
-    File(context.filesDir, "debugswift-network-history.json").delete()
-    File(context.filesDir, "debugswift-network-history.tmp").delete()
-    historyCall("history.open", JSONObject()
-        .put("directory", context.filesDir.path)
-        .put("isEnabled", true)
-        .put("retentionDays", retentionDays))
+    historyCall("history.configure", JSONObject().put("isEnabled", true).put("retentionDays", retentionDays))
+    persistenceExecutor.execute {
+        File(context.filesDir, "debugswift-network-history.json").delete()
+        File(context.filesDir, "debugswift-network-history.tmp").delete()
+        historyCall("history.open", JSONObject().put("directory", context.filesDir.path))
+    }
 }
 
 internal fun AndroidDebugTools.encodeHeaders(headers: Map<String, List<String>>): org.json.JSONObject =

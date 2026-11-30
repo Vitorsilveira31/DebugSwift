@@ -353,9 +353,7 @@ object AndroidDebugTools {
         // The retention window decides which saved requests load, so it is read first.
         networkHistoryRetentionMs = applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getLong(HISTORY_RETENTION_KEY, NETWORK_HISTORY_RETENTION_MS)
-        // Reading the file can take a while; requests captured meanwhile are kept when it lands.
-        val retentionDays = (networkHistoryRetentionMs / DAY_MS).toInt().coerceAtLeast(1)
-        persistenceExecutor.execute { openNetworkHistory(applicationContext, retentionDays) }
+        openNetworkHistory(applicationContext, (networkHistoryRetentionMs / DAY_MS).toInt().coerceAtLeast(1))
         // The live request list is DebugSwiftCore's; Android keeps fewer rows than iOS to bound memory.
         storeCall("store.configure", JSONObject().put("capacity", MAX_RECORDS).put("webViewCapacity", webViewMaxStoredRequests))
         loadCrashHistory(applicationContext)
