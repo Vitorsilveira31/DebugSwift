@@ -1,0 +1,140 @@
+import Foundation
+import Testing
+@testable import DebugSwiftCore
+
+struct NetworkSessionHistoryTests {
+    private static let day: Int64 = 86_400_000
+
+    private func request(
+        _ id: String,
+        at milliseconds: Int64 = 1_000_000,
+        source: String = "http",
+        contentType: String = "application/json",
+        status: String = "200",
+        body: String = #"{"ok":true}"#,
+        headers: [String: String] = [:]
+    ) -> NetworkInspectorRequest {
+        NetworkInspectorRequest(
+            id: id,
+            url: "https://a.test/\(id)?token=secret",
+            method: "GET",
+            statusCode: status,
+            startedAtMilliseconds: milliseconds,
+            durationMilliseconds: 5,
+            requestHeaders: headers,
+            responseHeaders: ["Content-Type": contentType],
+            requestBody: Data(),
+            responseBody: Data(body.utf8),
+            source: source
+        )
+    }
+
+    private func history(at milliseconds: Int64 = 1_000_000) -> NetworkSessionHistory {
+        let history = NetworkSessionHistory(now: { Date(timeIntervalSince1970: Double(milliseconds) / 1_000) })
+        history.configure(isEnabled: true, batchSize: 1)
+        return history
+    }
+
+    private func directory() -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    }
+
+    @Test func savesNothingWhileOff() {
+        let history = NetworkSessionHistory()
+        #expect(!history.add(request("a")))
+        #expect(history.sessions().isEmpty)
+    }
+
+    @Test func keepsHTTPButNotWebViewOrFiles() {
+        let history = history()
+        #expect(history.add(request("json")))
+        #expect(!history.add(request("page", source: "webview")))
+        #expect(!history.add(request("photo", contentType: "image/png")))
+        #expect(history.allRequests().map(\.id) == ["json"])
+    }
+
+    @Test func groupsRequestsUnderTheRunningSession() throws {
+        let history = history()
+        history.add(request("a"))
+        history.add(request("b", at: 1_000_500))
+        let session = try #require(history.sessions().first)
+        #expect(session.id == history.activeSessionID)
+        #expect(session.isActive)
+        #expect(session.endedAtMilliseconds == nil)
+        #expect(session.requestCount == 2)
+        #expect(history.requests(sessionID: session.id).map(\.id) == ["a", "b"])
+    }
+
+    @Test func masksWhatItSaves() throws {
+        let history = history()
+        history.add(request("a", headers: ["Authorization": "Bearer t"]), sanitizer: .default)
+        let saved = try #require(history.request(id: "a"))
+        #expect(saved.url == "https://a.test/a?token=%3Credacted%3E")
+        #expect(saved.requestHeaders["Authorization"] == NetworkSanitizer.redactedValue)
+    }
+
+    @Test func dropsRequestsPastTheRetentionWindow() {
+        let now = 30 * Self.day
+        let history = history(at: now)
+        history.add(request("old", at: now - 8 * Self.day))
+        history.add(request("new", at: now - 2 * Self.day))
+        #expect(history.allRequests().map(\.id) == ["new"])
+        history.configure(retentionDays: 1)
+        #expect(history.allRequests().isEmpty)
+    }
+
+    @Test func survivesARestartInANewSession() throws {
+        let folder = directory()
+        let first = history()
+        first.open(directory: folder)
+        first.add(request("a"))
+        first.flush()
+
+        let second = history()
+        second.open(directory: folder)
+        let sessions = second.sessions()
+        #expect(sessions.count == 1)
+        #expect(sessions.first?.isActive == false)
+        #expect(sessions.first?.id != second.activeSessionID)
+        #expect(second.request(id: "a")?.responseBody == #"{"ok":true}"#)
+    }
+
+    @Test func deletingTheRunningSessionStartsANewOne() {
+        let history = history()
+        history.add(request("a"))
+        let running = history.activeSessionID
+        #expect(history.deleteSession(id: running))
+        #expect(history.activeSessionID != running)
+        #expect(history.allRequests().isEmpty)
+        history.add(request("b"))
+        history.clearAll()
+        #expect(history.sessions().isEmpty)
+    }
+
+    @Test func turnsASessionIntoDistinctExactRules() throws {
+        let history = history()
+        history.add(request("a", status: "201", body: #"{"id":1}"#))
+        history.add(NetworkInspectorRequest(
+            id: "again", url: "https://a.test/a?token=secret", method: "get", statusCode: "201",
+            startedAtMilliseconds: 1_000_100, durationMilliseconds: 1, requestHeaders: [:],
+            responseHeaders: ["Content-Type": "application/json"], requestBody: Data(),
+            responseBody: Data(#"{"id":1}"#.utf8)
+        ))
+        let rules = history.rewriteRules(sessionID: history.activeSessionID)
+        let rule = try #require(rules.first)
+        #expect(rules.count == 1)
+        #expect(rule.urlPattern == "https://a.test/a?token=secret")
+        #expect(rule.httpMethod == .get)
+        #expect(rule.responseStatusCode == 201)
+        #expect(rule.matchType == .exact)
+    }
+
+    @Test func keepsTheCapturedSizesWhenItCutsALargeBody() throws {
+        let history = history()
+        let large = String(repeating: "x", count: NetworkSessionHistory.bodyLimit + 10)
+        history.add(request("big", contentType: "text/plain", body: large))
+        let saved = try #require(history.request(id: "big"))
+        #expect(saved.responseBody.utf8.count == NetworkSessionHistory.bodyLimit)
+        #expect(saved.responseBytes == NetworkSessionHistory.bodyLimit + 10)
+    }
+}

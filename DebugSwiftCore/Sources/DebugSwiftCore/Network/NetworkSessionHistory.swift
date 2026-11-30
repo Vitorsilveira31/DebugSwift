@@ -1,0 +1,385 @@
+import Foundation
+
+/// Requests saved across launches, grouped by app session, kept once for iOS and Android.
+///
+/// Each launch is a session. Every HTTP request that is not a file download is masked and written to
+/// one JSON file, kept for `retentionDays`. The Session History screen lists the sessions, their
+/// requests, and can turn a session into Response Modifier rules. Both platforms read and write the
+/// same file format, so they keep, mask, cap and expire it the same way.
+///
+/// Thread-safe and synchronous; writes happen on a background queue.
+public final class NetworkSessionHistory: @unchecked Sendable {
+    public static let shared = NetworkSessionHistory()
+
+    public static let fileName = "debugswift-session-history.json"
+    public static let defaultRetentionDays = 7
+    public static let defaultBatchSize = 2
+    /// Most requests kept across all sessions; the oldest go first.
+    public static let maxRequests = 10_000
+    /// Bytes of each body kept on disk. The request's own sizes still say how large it was.
+    public static let bodyLimit = 64 * 1024
+
+    /// One app session as Session History lists it.
+    public struct Session: Codable, Sendable, Equatable, Identifiable {
+        public let id: String
+        public let startedAtMilliseconds: Int64
+        /// When its last request started; nil while it is the running session.
+        public let endedAtMilliseconds: Int64?
+        public let requestCount: Int
+        public let isActive: Bool
+    }
+
+    /// A saved request, bodies kept once as bytes.
+    struct Entry: Codable, Equatable {
+        let sessionID: String
+        let id: String
+        let url: String
+        let method: String
+        let statusCode: String
+        let startedAtMilliseconds: Int64
+        let timestamp: String
+        let durationMilliseconds: Int
+        let requestHeaders: [String: String]
+        let responseHeaders: [String: String]
+        let requestBody: Data
+        let responseBody: Data
+        let decryptedResponseBody: Data
+        let mimeType: String
+        let error: String
+        let graphqlOperation: String
+        let source: String
+        let requestBytes: Int
+        let responseBytes: Int
+
+        init(sessionID: String, request: NetworkInspectorRequest) {
+            func bytes(_ base64: String?, _ text: String) -> Data {
+                let data = base64.flatMap { Data(base64Encoded: $0) } ?? Data(text.utf8)
+                return data.count > NetworkSessionHistory.bodyLimit ? data.prefix(NetworkSessionHistory.bodyLimit) : data
+            }
+            self.sessionID = sessionID
+            id = request.id
+            url = request.url
+            method = request.method
+            statusCode = request.statusCode
+            startedAtMilliseconds = request.timestampMilliseconds
+            timestamp = request.timestamp
+            durationMilliseconds = request.durationMilliseconds
+            requestHeaders = request.requestHeaders
+            responseHeaders = request.responseHeaders
+            requestBody = bytes(request.requestBodyBase64, request.requestBody)
+            responseBody = bytes(request.responseBodyBase64, request.responseBody)
+            decryptedResponseBody = bytes(request.decryptedResponseBodyBase64, request.decryptedResponseBody)
+            mimeType = request.mimeType
+            error = request.error
+            graphqlOperation = request.graphqlOperation
+            source = request.source
+            requestBytes = request.requestBytes
+            responseBytes = request.responseBytes
+        }
+
+        var request: NetworkInspectorRequest {
+            NetworkInspectorRequest(
+                id: id,
+                url: url,
+                method: method,
+                statusCode: statusCode,
+                startedAtMilliseconds: startedAtMilliseconds,
+                timestamp: timestamp,
+                durationMilliseconds: durationMilliseconds,
+                requestHeaders: requestHeaders,
+                responseHeaders: responseHeaders,
+                requestBody: requestBody,
+                responseBody: responseBody,
+                decryptedResponseBody: decryptedResponseBody,
+                mimeType: mimeType,
+                error: error,
+                source: source,
+                graphqlOperation: graphqlOperation,
+                requestBytes: requestBytes,
+                responseBytes: responseBytes
+            )
+        }
+    }
+
+    private struct File: Codable {
+        var version = 1
+        var requests: [Entry]
+    }
+
+    private let lock = NSLock()
+    private let writeQueue = DispatchQueue(label: "DebugSwift.NetworkSessionHistory", qos: .utility)
+    private let now: @Sendable () -> Date
+    private var fileURL: URL?
+    private var entries: [Entry] = []
+    private var enabled = false
+    private var retention = NetworkSessionHistory.defaultRetentionDays
+    private var batch = NetworkSessionHistory.defaultBatchSize
+    private var pendingWrites = 0
+    private var session = UUID().uuidString
+
+    public init(now: @escaping @Sendable () -> Date = Date.init) {
+        self.now = now
+    }
+
+    // MARK: - Setup
+
+    /// Reads the saved requests from `directory`, drops the expired ones and rewrites the file.
+    /// Call at launch, before anything is added. Opening again writes what is pending first, then
+    /// reads the file back; the running session stays the same.
+    public func open(directory: URL) {
+        lock.withLock { if pendingWrites > 0 { scheduleWriteLocked() } }
+        writeQueue.sync {}
+        let url = directory.appendingPathComponent(Self.fileName, isDirectory: false)
+        let saved = (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(File.self, from: $0) }
+        lock.withLock {
+            fileURL = url
+            entries = saved?.requests ?? []
+            pruneLocked()
+            scheduleWriteLocked()
+        }
+    }
+
+    /// Saving on or off, how many days are kept and after how many new requests the file is written.
+    /// Turning saving off writes what is pending; it does not delete saved sessions.
+    public func configure(isEnabled: Bool? = nil, retentionDays: Int? = nil, batchSize: Int? = nil) {
+        lock.withLock {
+            if let isEnabled {
+                if enabled, !isEnabled, pendingWrites > 0 { scheduleWriteLocked() }
+                enabled = isEnabled
+            }
+            if let retentionDays {
+                retention = max(1, retentionDays)
+                if pruneLocked() { scheduleWriteLocked() }
+            }
+            if let batchSize { batch = max(1, batchSize) }
+        }
+    }
+
+    public var isEnabled: Bool { lock.withLock { enabled } }
+    public var retentionDays: Int { lock.withLock { retention } }
+    public var batchSize: Int { lock.withLock { batch } }
+    /// The session requests added now belong to.
+    public var activeSessionID: String { lock.withLock { session } }
+
+    // MARK: - Capture
+
+    /// Whether Session History keeps a request: HTTP traffic that is not a file or media download.
+    public static func isPersistable(_ request: NetworkInspectorRequest) -> Bool {
+        guard request.source == NetworkCaptureStore.httpSource else { return false }
+        func header(_ name: String) -> String {
+            request.responseHeaders.first { $0.key.caseInsensitiveCompare(name) == .orderedSame }?.value.lowercased() ?? ""
+        }
+        let types = [request.mimeType.lowercased(), header("Content-Type")]
+        let fileMarkers = [
+            "image/", "video/", "audio/", "application/pdf", "application/zip",
+            "application/x-zip-compressed", "application/octet-stream", "multipart/form-data",
+            "application/vnd.ms-excel", "application/vnd.openxmlformats-officedocument",
+            "application/msword", "application/vnd.ms-powerpoint"
+        ]
+        let isFile = types.contains { type in fileMarkers.contains { type.contains($0) } }
+        return !isFile && !header("Content-Disposition").contains("attachment")
+    }
+
+    /// Saves a captured request in the running session, masked with `sanitizer` when one is given.
+    /// Answers false when saving is off or the request is not kept.
+    @discardableResult
+    public func add(_ request: NetworkInspectorRequest, sanitizer: NetworkSanitizer? = nil) -> Bool {
+        guard Self.isPersistable(request) else { return false }
+        let clean = sanitizer.map { $0.sanitize(request) } ?? request
+        return lock.withLock {
+            guard enabled, !entries.contains(where: { $0.id == clean.id }) else { return false }
+            entries.append(Entry(sessionID: session, request: clean))
+            if entries.count > Self.maxRequests {
+                entries.removeFirst(entries.count - Self.maxRequests)
+            }
+            pendingWrites += 1
+            if pendingWrites >= batch { scheduleWriteLocked() }
+            return true
+        }
+    }
+
+    // MARK: - Reading
+
+    /// Saved sessions, newest first.
+    public func sessions() -> [Session] {
+        lock.withLock {
+            pruneLocked()
+            let grouped = Dictionary(grouping: entries, by: \.sessionID)
+            return grouped.map { id, requests in
+                let started = requests.map(\.startedAtMilliseconds).min() ?? 0
+                let active = id == session
+                return Session(
+                    id: id,
+                    startedAtMilliseconds: started,
+                    endedAtMilliseconds: active ? nil : requests.map(\.startedAtMilliseconds).max() ?? started,
+                    requestCount: requests.count,
+                    isActive: active
+                )
+            }
+            .sorted { $0.startedAtMilliseconds > $1.startedAtMilliseconds }
+        }
+    }
+
+    /// A session's requests, oldest first.
+    public func requests(sessionID: String) -> [NetworkInspectorRequest] {
+        lock.withLock {
+            pruneLocked()
+            return entries.filter { $0.sessionID == sessionID }
+                .sorted { $0.startedAtMilliseconds < $1.startedAtMilliseconds }
+        }
+        .map(\.request)
+    }
+
+    /// Every saved request, oldest first.
+    public func allRequests() -> [NetworkInspectorRequest] {
+        lock.withLock {
+            pruneLocked()
+            return entries
+        }
+        .map(\.request)
+    }
+
+    public func request(id: String) -> NetworkInspectorRequest? {
+        lock.withLock { entries.first { $0.id == id } }?.request
+    }
+
+    /// The Session History screen's `{"sessions": [...], "retentionDays": n}`.
+    public func sessionsJSON() -> String {
+        struct Snapshot: Encodable {
+            let sessions: [Session]
+            let retentionDays: Int
+        }
+        let snapshot = Snapshot(sessions: sessions(), retentionDays: retentionDays)
+        guard let data = try? JSONEncoder().encode(snapshot), let json = String(data: data, encoding: .utf8) else {
+            return #"{"sessions":[],"retentionDays":\#(Self.defaultRetentionDays)}"#
+        }
+        return json
+    }
+
+    /// The inspector's `{"requests": [...]}` for one session.
+    public func requestsJSON(sessionID: String) -> String {
+        NetworkInspectorRequest.snapshotJSON(requests(sessionID: sessionID))
+    }
+
+    /// Response Modifier rules that answer each distinct request of a session as it was answered,
+    /// matching the exact URL and method.
+    public func rewriteRules(sessionID: String) -> [ResponseBodyRewriteRule] {
+        var seen = Set<String>()
+        return requests(sessionID: sessionID).compactMap { request in
+            let pattern = request.url.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !pattern.isEmpty else { return nil }
+            let method = HTTPMethod(rawValue: request.method.trimmingCharacters(in: .whitespacesAndNewlines).uppercased())
+            let status = Int(request.statusCode.trimmingCharacters(in: .whitespacesAndNewlines))
+            let body = request.decryptedResponseBody.isEmpty ? request.responseBody : request.decryptedResponseBody
+            let key = [pattern, method?.rawValue ?? "", status.map(String.init) ?? "", body].joined(separator: "\u{1F}")
+            guard seen.insert(key).inserted else { return nil }
+            return ResponseBodyRewriteRule(
+                urlPattern: pattern,
+                responseBody: body,
+                responseStatusCode: status,
+                httpMethod: method,
+                isEnabled: true,
+                matchType: .exact
+            )
+        }
+    }
+
+    // MARK: - Changes
+
+    /// Removes one saved request. Answers whether it was saved.
+    @discardableResult
+    public func remove(id: String) -> Bool {
+        lock.withLock {
+            guard let index = entries.firstIndex(where: { $0.id == id }) else { return false }
+            entries.remove(at: index)
+            scheduleWriteLocked()
+            return true
+        }
+    }
+
+    /// Deletes a session and its requests. Deleting the running session starts a new one.
+    @discardableResult
+    public func deleteSession(id: String) -> Bool {
+        lock.withLock {
+            let before = entries.count
+            entries.removeAll { $0.sessionID == id }
+            if id == session { session = UUID().uuidString }
+            guard entries.count != before else { return false }
+            scheduleWriteLocked()
+            return true
+        }
+    }
+
+    /// Deletes every saved session and starts a new one.
+    public func clearAll() {
+        lock.withLock {
+            entries.removeAll()
+            session = UUID().uuidString
+            scheduleWriteLocked()
+        }
+    }
+
+    /// Waits until every scheduled write has reached the file.
+    public func flush() {
+        lock.withLock { if pendingWrites > 0 { scheduleWriteLocked() } }
+        writeQueue.sync {}
+    }
+
+    // MARK: - Private
+
+    /// Drops requests older than the retention window. Answers whether any went. Lock held.
+    @discardableResult
+    private func pruneLocked() -> Bool {
+        let cutoff = Int64((now().timeIntervalSince1970 - Double(retention) * 86_400) * 1_000)
+        let before = entries.count
+        entries.removeAll { $0.startedAtMilliseconds < cutoff }
+        return entries.count != before
+    }
+
+    /// Writes the current entries in the background, replacing the file whole. Lock held.
+    private func scheduleWriteLocked() {
+        pendingWrites = 0
+        guard let url = fileURL else { return }
+        let file = File(requests: entries)
+        writeQueue.async {
+            guard let data = try? JSONEncoder().encode(file) else { return }
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+}
+
+public extension NetworkSanitizer {
+    /// The request with its URL, headers and bodies masked, sizes and labels kept.
+    func sanitize(_ request: NetworkInspectorRequest) -> NetworkInspectorRequest {
+        func contentType(_ headers: [String: String]) -> String? {
+            headers.first { $0.key.caseInsensitiveCompare("Content-Type") == .orderedSame }?.value
+        }
+        func bytes(_ base64: String?, _ text: String) -> Data {
+            base64.flatMap { Data(base64Encoded: $0) } ?? Data(text.utf8)
+        }
+        let requestBody = bytes(request.requestBodyBase64, request.requestBody)
+        let responseBody = bytes(request.responseBodyBase64, request.responseBody)
+        let decrypted = request.decryptedResponseBody
+        return NetworkInspectorRequest(
+            id: request.id,
+            url: sanitize(url: request.url),
+            method: request.method,
+            statusCode: request.statusCode,
+            startedAtMilliseconds: request.timestampMilliseconds,
+            timestamp: request.timestamp,
+            durationMilliseconds: request.durationMilliseconds,
+            requestHeaders: sanitize(headers: request.requestHeaders),
+            responseHeaders: sanitize(headers: request.responseHeaders),
+            requestBody: requestBody.isEmpty ? requestBody : sanitize(body: requestBody, contentType: contentType(request.requestHeaders)),
+            responseBody: responseBody.isEmpty ? responseBody : sanitize(body: responseBody, contentType: contentType(request.responseHeaders)),
+            decryptedResponseBody: decrypted.isEmpty ? Data() : Data(sanitize(unformattedText: decrypted).utf8),
+            mimeType: request.mimeType,
+            error: request.error,
+            source: request.source,
+            graphqlOperation: request.graphqlOperation,
+            requestBytes: request.requestBytes,
+            responseBytes: request.responseBytes
+        )
+    }
+}

@@ -968,30 +968,13 @@ private extension String {
 extension DebugSwiftRuntime {
     @MainActor
     static func networkSessionHistorySnapshotJSON() async -> String {
-        #if os(Android)
-        return DebugSwiftNativeBridge.networkSessionHistorySnapshotJSON()
-        #elseif os(iOS)
-        if #available(iOS 17.0, *) {
-            return await DebugSwift.Network.shared.sharedSessionHistorySnapshotJSON()
-        }
-        return "{\"sessions\":[],\"retentionDays\":7}"
-        #else
-        return "{\"sessions\":[],\"retentionDays\":7}"
-        #endif
+        // DebugSwiftCore keeps Session History on both platforms.
+        NetworkSessionHistory.shared.sessionsJSON()
     }
 
     @MainActor
     static func networkSessionRequestsSnapshotJSON(sessionID: String) async -> String {
-        #if os(Android)
-        return DebugSwiftNativeBridge.networkSessionRequestsSnapshotJSON(sessionID)
-        #elseif os(iOS)
-        if #available(iOS 17.0, *) {
-            return await DebugSwift.Network.shared.sharedSessionRequestsSnapshotJSON(sessionID: sessionID)
-        }
-        return "{\"requests\":[]}"
-        #else
-        return "{\"requests\":[]}"
-        #endif
+        NetworkSessionHistory.shared.requestsJSON(sessionID: sessionID)
     }
 
     @MainActor
@@ -999,10 +982,7 @@ extension DebugSwiftRuntime {
         #if os(Android)
         return DebugSwiftNativeBridge.performNetworkSessionHistoryAction(actionID, sessionID)
         #elseif os(iOS)
-        if #available(iOS 17.0, *) {
-            return await DebugSwift.Network.shared.performSharedSessionHistoryAction(actionID: actionID, sessionID: sessionID)
-        }
-        return "Session history requires iOS 17 or newer."
+        return await DebugSwift.Network.shared.performSharedSessionHistoryAction(actionID: actionID, sessionID: sessionID)
         #else
         return "Session history is unavailable."
         #endif
@@ -1013,10 +993,7 @@ extension DebugSwiftRuntime {
         #if os(Android)
         return DebugSwiftNativeBridge.shareNetworkSessionRequestLog(text)
         #elseif os(iOS)
-        if #available(iOS 17.0, *) {
-            return DebugSwift.Network.shared.shareSharedSessionRequestLog(text)
-        }
-        return "Session history requires iOS 17 or newer."
+        return DebugSwift.Network.shared.shareSharedSessionRequestLog(text)
         #else
         return "Session history sharing is unavailable."
         #endif
@@ -1027,10 +1004,7 @@ extension DebugSwiftRuntime {
         #if os(Android)
         return DebugSwiftNativeBridge.replayNetworkSessionRequest(requestID)
         #elseif os(iOS)
-        if #available(iOS 17.0, *) {
-            return await DebugSwift.Network.shared.replaySharedSessionRequest(id: requestID)
-        }
-        return "Session history requires iOS 17 or newer."
+        return await DebugSwift.Network.shared.replaySharedSessionRequest(id: requestID)
         #else
         return "Session history replay is unavailable."
         #endif
@@ -1061,9 +1035,9 @@ extension DebugSwiftRuntime {
     @MainActor
     static func networkInspectorSnapshot(featureID: String) -> String {
         #if os(Android)
-        // Saved history still lives in the Android runtime; the live list is DebugSwiftCore's.
+        // DebugSwiftCore keeps the live list and Session History, as on iOS.
         if featureID == "network_history" {
-            return DebugSwiftNativeBridge.networkInspectorSnapshot(featureID)
+            return NetworkInspectorRequest.snapshotJSON(NetworkSessionHistory.shared.allRequests())
         }
         return NetworkCaptureStore.shared.snapshotJSON(featureID: featureID)
         #elseif os(iOS)

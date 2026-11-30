@@ -490,16 +490,7 @@ extension DebugSwift {
         /// DebugSwift.Network.configureSessionHistory(retentionDays: 14, batchSize: 10)
         /// ```
         public static func configureSessionHistory(retentionDays: Int, batchSize: Int) {
-#if canImport(SwiftData)
-            if #available(iOS 17.0, *) {
-                Task { @MainActor in
-                    await NetworkSessionPersistenceManager.shared.configure(
-                        retentionDays: retentionDays,
-                        batchSize: batchSize
-                    )
-                }
-            }
-#endif
+            NetworkSessionHistorySettings.configure(retentionDays: retentionDays, batchSize: batchSize)
         }
         
         // MARK: - Encryption/Decryption API
