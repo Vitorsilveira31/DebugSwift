@@ -99,6 +99,25 @@ struct NetworkSessionHistoryTests {
         #expect(second.request(id: "a")?.responseBody == #"{"ok":true}"#)
     }
 
+    @Test func opensWithTheConfiguredRetention() {
+        let now = 30 * Self.day
+        let folder = directory()
+        let first = history(at: now)
+        first.configure(retentionDays: 30)
+        first.open(directory: folder)
+        first.add(request("tenDaysOld", at: now - 10 * Self.day))
+        first.flush()
+
+        let second = history(at: now)
+        second.configure(retentionDays: 30)
+        second.open(directory: folder)
+        second.flush()
+        let third = history(at: now)
+        third.configure(retentionDays: 30)
+        third.open(directory: folder)
+        #expect(third.allRequests().map(\.id) == ["tenDaysOld"])
+    }
+
     @Test func deletingTheRunningSessionStartsANewOne() {
         let history = history()
         history.add(request("a"))

@@ -124,7 +124,8 @@ public final class NetworkSessionHistory: @unchecked Sendable {
     // MARK: - Setup
 
     /// Reads the saved requests from `directory`, drops the expired ones and rewrites the file.
-    /// Call at launch, before anything is added. Opening again writes what is pending first, then
+    /// Call at launch, after `configure`, whose retention decides what expired, and before anything
+    /// is added. Opening again writes what is pending first, then
     /// reads the file back; the running session stays the same.
     public func open(directory: URL) {
         lock.withLock { if pendingWrites > 0 { scheduleWriteLocked() } }

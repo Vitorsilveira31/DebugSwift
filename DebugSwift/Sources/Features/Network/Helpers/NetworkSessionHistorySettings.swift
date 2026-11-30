@@ -33,12 +33,13 @@ enum NetworkSessionHistorySettings {
 
     /// Opens the history file once, from Application Support/DebugSwift, and applies the saved settings.
     static func activate() {
-        _ = opened
+        // Settings first: opening drops what is outside the retention window.
         history.configure(
             isEnabled: isEnabledPreference,
             retentionDays: retentionDaysPreference,
             batchSize: batchSizePreference
         )
+        _ = opened
     }
 
     /// Turns saving on or off, as the `.networkSessionPersistence` beta feature asks.

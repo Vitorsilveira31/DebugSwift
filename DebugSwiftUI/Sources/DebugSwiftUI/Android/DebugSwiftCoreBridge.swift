@@ -121,11 +121,13 @@ enum DebugSwiftCoreBridge {
         return object
     }
 
+    /// Applies the settings before opening: opening drops what is outside the retention window.
     private static func openHistory(_ input: [String: Any]) -> [String: Any] {
+        let settings = configureHistory(input)
         if let directory = input["directory"] as? String {
             NetworkSessionHistory.shared.open(directory: URL(fileURLWithPath: directory, isDirectory: true))
         }
-        return configureHistory(input)
+        return settings
     }
 
     private static func configureHistory(_ input: [String: Any]) -> [String: Any] {
