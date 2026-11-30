@@ -453,10 +453,12 @@ public final class NetworkSessionHistory: @unchecked Sendable {
         if !request.decryptedResponseBody.isEmpty { return request.decryptedResponseBody }
         let bytes = request.responseBodyBase64.flatMap { Data(base64Encoded: $0) } ?? Data(request.responseBody.utf8)
         if bytes.isEmpty { return "" }
-        // The row's own text reads every body as UTF-8, which turns UTF-16 into text with NULs.
+        // Bytes that read as UTF-8 without NULs are text already: what Android stores, decoded by
+        // its capture, though the Content-Type may still name the wire charset. Others (iOS keeps the
+        // wire bytes, so UTF-16 JSON) are read in their declared or detected encoding.
+        if !bytes.contains(0), let text = String(data: bytes, encoding: .utf8) { return text }
         let contentType = request.responseHeaders.first { $0.key.caseInsensitiveCompare("Content-Type") == .orderedSame }?.value
         return NetworkSanitizer.decodedText(of: bytes, contentType: contentType)
-            ?? (request.responseBody.isEmpty ? nil : request.responseBody)
     }
 
     /// At most `bodyLimit` bytes. A UTF-8 text body is cut at the end of its last whole character, so

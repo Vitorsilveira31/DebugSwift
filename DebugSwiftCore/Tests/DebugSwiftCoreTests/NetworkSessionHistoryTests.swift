@@ -235,6 +235,18 @@ struct NetworkSessionHistoryTests {
         #expect(rule.responseBody == #"{"ok":true}"#)
     }
 
+    @Test func textAlreadyDecodedKeepsItsCharsetLabelWithoutBeingReadAgain() throws {
+        // What Android stores: the capture decoded the UTF-16 body; the header still names UTF-16.
+        let history = history()
+        history.add(NetworkInspectorRequest(
+            id: "decoded", url: "https://a.test/decoded", method: "GET", statusCode: "200", startedAtMilliseconds: 1_000_000,
+            durationMilliseconds: 1, requestHeaders: [:], responseHeaders: ["Content-Type": "application/json; charset=utf-16le"],
+            requestBody: Data(), responseBody: Data(#"{"ok":false}"#.utf8)
+        ))
+        let rule = try #require(history.rewriteRules(sessionID: history.activeSessionID).first)
+        #expect(rule.responseBody == #"{"ok":false}"#)
+    }
+
     @Test func aMaskedURLWithTwoDifferentAnswersBecomesNoRule() {
         let history = history()
         func get(_ id: String, token: String, body: String) -> NetworkInspectorRequest {
