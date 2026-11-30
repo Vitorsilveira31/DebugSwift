@@ -22,6 +22,7 @@ import debug.swift.android.networkInspectorSnapshotJSON
 import debug.swift.android.networkSessionHistorySnapshotJSON
 import debug.swift.android.networkSessionRequestsSnapshotJSON
 import debug.swift.android.performNetworkSessionHistoryAction
+import debug.swift.android.replayNetworkSessionRequest
 import debug.swift.android.pushStateJSON
 import debug.swift.android.setDocumentationRecording
 import debug.swift.android.writeAgentSnapshot
@@ -571,6 +572,33 @@ class DebugSwiftPanelTest {
             preferences.edit().putString("history", originalHistory).commit()
             AndroidDebugTools.hostAPI("push.reloadState", "{}")
         }
+    }
+
+    @Test
+    fun anOversizedRequestWithoutALengthIsNotReplayedFromHistory() {
+        val marker = java.util.UUID.randomUUID().toString().take(8)
+        // A streamed body: OkHttp reports no content length.
+        val body = object : okhttp3.RequestBody() {
+            override fun contentType() = "application/json".toMediaType()
+            override fun contentLength() = -1L
+            override fun writeTo(sink: okio.BufferedSink) {
+                sink.writeUtf8("[" + "1,".repeat(1_100_000) + "1]")
+            }
+        }
+        val client = okhttp3.OkHttpClient.Builder()
+            .addInterceptor(debug.swift.android.DebugSwiftOkHttpInterceptor())
+            .addInterceptor { chain ->
+                okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200).message("OK").body("{}".toResponseBody("application/json".toMediaType())).build()
+            }
+            .build()
+        client.newCall(okhttp3.Request.Builder().url("https://api.example.test/stream-$marker").post(body).build()).execute().close()
+
+        val saved = org.json.JSONObject(AndroidDebugTools.networkInspectorSnapshotJSON("network_history")).getJSONArray("requests")
+        val id = (0 until saved.length()).map(saved::getJSONObject)
+            .first { it.getString("url").endsWith("stream-$marker") }.getString("id")
+        val replay = AndroidDebugTools.replayNetworkSessionRequest(id)
+        assertTrue(replay, replay.startsWith("This request can't be replayed"))
     }
 
     @Test
