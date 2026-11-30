@@ -45,7 +45,8 @@ import SkipFuse
 /// - `history.sessions`: answers `{json}`, the Session History screen's `{"sessions": [...], "retentionDays": n}`.
 /// - `history.requests`: `{sessionID}`; answers `{json}`, that session's `{"requests": [...]}`.
 /// - `history.all`: answers `{json}`, every saved request as `{"requests": [...]}`.
-/// - `history.request`: `{id}`; answers `{record}`, the saved row, or `{}`.
+/// - `history.request`: `{id}`; answers `{record, requestBodyTruncated}`, the saved row (or `{}`) and
+///   whether its request body was cut when it was saved.
 /// - `history.remove`: `{id}`; answers `{removed}`. `history.deleteSession`: `{id}`; answers `{deleted}`.
 /// - `history.clear`: deletes every saved session. `history.har`: answers `{json}`, a HAR of every saved
 ///   request, or "" when there is none.
@@ -97,7 +98,7 @@ enum DebugSwiftCoreBridge {
         case "history.sessions": ["json": NetworkSessionHistory.shared.sessionsJSON()]
         case "history.requests": ["json": NetworkSessionHistory.shared.requestsJSON(sessionID: input["sessionID"] as? String ?? "")]
         case "history.all": ["json": NetworkInspectorRequest.snapshotJSON(NetworkSessionHistory.shared.allRequests())]
-        case "history.request": ["record": encoded(NetworkSessionHistory.shared.request(id: input["id"] as? String ?? ""))]
+        case "history.request": historyRequest(input["id"] as? String ?? "")
         case "history.remove": ["removed": NetworkSessionHistory.shared.remove(id: input["id"] as? String ?? "")]
         case "history.deleteSession": ["deleted": NetworkSessionHistory.shared.deleteSession(id: input["id"] as? String ?? "")]
         case "history.clear": clearHistory()
@@ -138,6 +139,11 @@ enum DebugSwiftCoreBridge {
             batchSize: (input["batchSize"] as? NSNumber)?.intValue
         )
         return ["isEnabled": history.isEnabled, "retentionDays": history.retentionDays, "batchSize": history.batchSize]
+    }
+
+    private static func historyRequest(_ id: String) -> [String: Any] {
+        let history = NetworkSessionHistory.shared
+        return ["record": encoded(history.request(id: id)), "requestBodyTruncated": history.isRequestBodyTruncated(id: id)]
     }
 
     private static func clearHistory() -> [String: Any] {

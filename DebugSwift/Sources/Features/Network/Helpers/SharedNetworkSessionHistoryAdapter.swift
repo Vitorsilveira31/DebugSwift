@@ -48,7 +48,7 @@ public extension DebugSwift.Network {
         guard let request = NetworkSessionHistory.shared.request(id: requestID),
               let url = URL(string: request.url) else { return "This request is no longer available." }
         let body = request.requestBodyData
-        guard !NetworkSessionHistory.isTruncated(request) else {
+        guard !NetworkSessionHistory.shared.isRequestBodyTruncated(id: requestID) else {
             return "This request can't be replayed: Session History kept only part of its body."
         }
         var urlRequest = URLRequest(url: url)

@@ -208,7 +208,24 @@ struct NetworkSessionHistoryTests {
         #expect("https://a.test/a?token=secret".matches(wildcardPattern: rule.urlPattern, strategy: .full))
     }
 
-    @Test func onlyABodyCutAtTheLimitCountsAsTruncated() throws {
+    @Test func aMaskedURLWithTwoDifferentAnswersBecomesNoRule() {
+        let history = history()
+        func get(_ id: String, token: String, body: String) -> NetworkInspectorRequest {
+            NetworkInspectorRequest(
+                id: id, url: "https://a.test/me?token=\(token)", method: "GET", statusCode: "200",
+                startedAtMilliseconds: 1_000_000, durationMilliseconds: 1, requestHeaders: [:],
+                responseHeaders: ["Content-Type": "application/json"], requestBody: Data(), responseBody: Data(body.utf8)
+            )
+        }
+        history.add(get("ana", token: "t-ana", body: #"{"user":"ana"}"#), sanitizer: .default)
+        history.add(get("bia", token: "t-bia", body: #"{"user":"bia"}"#), sanitizer: .default)
+        let rules = history.rewriteRules(sessionID: history.activeSessionID)
+        // Both tokens mask to the same pattern; no rule could tell them apart.
+        #expect(!rules.contains { "https://a.test/me?token=t-ana".matches(wildcardPattern: $0.urlPattern, strategy: .full) })
+        #expect(rules.isEmpty)
+    }
+
+    @Test func recordsWhetherItCutTheRequestBody() {
         let history = history()
         func post(_ id: String, _ body: String) -> NetworkInspectorRequest {
             NetworkInspectorRequest(
@@ -217,10 +234,12 @@ struct NetworkSessionHistoryTests {
                 responseHeaders: ["Content-Type": "application/json"], requestBody: Data(body.utf8), responseBody: Data()
             )
         }
-        history.add(post("big", String(repeating: "x", count: NetworkSessionHistory.bodyLimit + 1)))
+        // Masking makes this body longer than the limit though the captured one was shorter.
+        let grows = "[" + Array(repeating: #"{"password":""}"#, count: 4_000).joined(separator: ",") + "]"
+        history.add(post("grows", grows), sanitizer: .default)
         history.add(post("masked", #"{"password":"a-very-long-secret-value"}"#), sanitizer: .default)
-        #expect(NetworkSessionHistory.isTruncated(try #require(history.request(id: "big"))))
-        #expect(!NetworkSessionHistory.isTruncated(try #require(history.request(id: "masked"))))
+        #expect(history.isRequestBodyTruncated(id: "grows"))
+        #expect(!history.isRequestBodyTruncated(id: "masked"))
     }
 
     @Test func opensWithTheConfiguredRetention() {

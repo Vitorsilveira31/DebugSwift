@@ -52,6 +52,8 @@ public final class NetworkSessionHistory: @unchecked Sendable {
         let source: String
         let requestBytes: Int
         let responseBytes: Int
+        /// Whether the saved request body is a cut copy, so it can't be sent again.
+        let requestBodyTruncated: Bool
 
         init(sessionID: String, request: NetworkInspectorRequest) {
             func bytes(_ base64: String?, _ text: String) -> Data {
@@ -68,7 +70,9 @@ public final class NetworkSessionHistory: @unchecked Sendable {
             durationMilliseconds = request.durationMilliseconds
             requestHeaders = request.requestHeaders
             responseHeaders = request.responseHeaders
-            requestBody = bytes(request.requestBodyBase64, request.requestBody)
+            let fullRequestBody = request.requestBodyBase64.flatMap { Data(base64Encoded: $0) } ?? Data(request.requestBody.utf8)
+            requestBody = NetworkSessionHistory.truncated(fullRequestBody)
+            requestBodyTruncated = requestBody.count < fullRequestBody.count
             responseBody = bytes(request.responseBodyBase64, request.responseBody)
             decryptedResponseBody = bytes(request.decryptedResponseBodyBase64, request.decryptedResponseBody)
             mimeType = request.mimeType
@@ -307,31 +311,55 @@ public final class NetworkSessionHistory: @unchecked Sendable {
 
     /// Response Modifier rules that answer each distinct request of a session as it was answered,
     /// matching its URL and method: exactly, or with a wildcard where the URL had a masked value.
-    /// Requests whose method the matcher can't name are left out.
+    /// Left out: requests whose method the matcher can't name, and masked URLs that got different
+    /// answers, since a wildcard could then answer one value with another's response.
     public func rewriteRules(sessionID: String) -> [ResponseBodyRewriteRule] {
-        var seen = Set<String>()
-        return requests(sessionID: sessionID).compactMap { request in
+        struct Candidate {
+            let pattern: String
+            let method: HTTPMethod
+            let status: Int?
+            let body: String
+            let isMasked: Bool
+        }
+        let masked = [NetworkSanitizer.redactedValue, "%3Credacted%3E", "%3credacted%3e"]
+        let candidates: [Candidate] = requests(sessionID: sessionID).compactMap { request in
             let url = request.url.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !url.isEmpty,
                   // A method the matcher can't name would become "any method"; leave it out.
                   let method = HTTPMethod(rawValue: request.method.trimmingCharacters(in: .whitespacesAndNewlines).uppercased())
             else { return nil }
-            // Saved URLs are masked: a masked value matches any value, so the rule still answers
+            // Saved URLs are masked; a masked value becomes a wildcard so the rule still answers
             // the real request without the credential being kept.
-            let masked = [NetworkSanitizer.redactedValue, "%3Credacted%3E", "%3credacted%3e"]
-            let isMasked = masked.contains { url.contains($0) }
-            let pattern = masked.reduce(url) { $0.replacingOccurrences(of: $1, with: "*") }
-            let status = Int(request.statusCode.trimmingCharacters(in: .whitespacesAndNewlines))
-            let body = request.decryptedResponseBody.isEmpty ? request.responseBody : request.decryptedResponseBody
-            let key = [pattern, method.rawValue, status.map(String.init) ?? "", body].joined(separator: "\u{1F}")
+            return Candidate(
+                pattern: masked.reduce(url) { $0.replacingOccurrences(of: $1, with: "*") },
+                method: method,
+                status: Int(request.statusCode.trimmingCharacters(in: .whitespacesAndNewlines)),
+                body: request.decryptedResponseBody.isEmpty ? request.responseBody : request.decryptedResponseBody,
+                isMasked: masked.contains { url.contains($0) }
+            )
+        }
+        // A wildcard can't tell masked values apart: when one pattern got different answers (two
+        // tokens, two users), any rule could answer for the wrong one, so none is made.
+        var answers: [String: Set<String>] = [:]
+        for candidate in candidates where candidate.isMasked {
+            answers["\(candidate.method.rawValue) \(candidate.pattern)", default: []]
+                .insert("\(candidate.status.map(String.init) ?? "")\u{1F}\(candidate.body)")
+        }
+        var seen = Set<String>()
+        return candidates.compactMap { candidate in
+            if candidate.isMasked, answers["\(candidate.method.rawValue) \(candidate.pattern)", default: []].count > 1 {
+                return nil
+            }
+            let key = [candidate.pattern, candidate.method.rawValue, candidate.status.map(String.init) ?? "", candidate.body]
+                .joined(separator: "\u{1F}")
             guard seen.insert(key).inserted else { return nil }
             return ResponseBodyRewriteRule(
-                urlPattern: pattern,
-                responseBody: body,
-                responseStatusCode: status,
-                httpMethod: method,
+                urlPattern: candidate.pattern,
+                responseBody: candidate.body,
+                responseStatusCode: candidate.status,
+                httpMethod: candidate.method,
                 isEnabled: true,
-                matchType: isMasked ? .wildcard : .exact
+                matchType: candidate.isMasked ? .wildcard : .exact
             )
         }
     }
@@ -380,12 +408,10 @@ public final class NetworkSessionHistory: @unchecked Sendable {
         writeQueue.sync {}
     }
 
-    /// Whether a saved request body was cut to `bodyLimit`, so replaying it would send part of it.
-    /// Masking can change a body's length, so only a body that reached the limit counts.
-    public static func isTruncated(_ request: NetworkInspectorRequest) -> Bool {
-        let kept = request.requestBodyData.count
-        // A cut text body ends on a whole character, up to 3 bytes short of the limit.
-        return kept >= bodyLimit - 3 && request.requestBytes > kept
+    /// Whether a saved request's body was cut to `bodyLimit` when it was saved, so replaying it
+    /// would send part of it. Recorded at save time: masking can change a body's length.
+    public func isRequestBodyTruncated(id: String) -> Bool {
+        lock.withLock { entries.first { $0.id == id }?.requestBodyTruncated ?? false }
     }
 
     // MARK: - Private

@@ -189,9 +189,8 @@ fun AndroidDebugTools.shareNetworkSessionRequestLog(text: String): String {
 
 fun AndroidDebugTools.replayNetworkSessionRequest(requestID: String): String {
     val record = historyRecord(requestID) ?: return "This request is no longer available."
-    // As DebugSwiftCore's `isTruncated`: only a body that reached the 64 KB limit was cut.
-    val kept = record.requestBody.toByteArray(StandardCharsets.UTF_8).size
-    if (kept >= 64 * 1024 - 3 && record.requestBytes > kept) {
+    // DebugSwiftCore records whether it cut the body when it saved it.
+    if (historyCall("history.request", JSONObject().put("id", requestID)).optBoolean("requestBodyTruncated")) {
         return "This request can't be replayed: Session History kept only part of its body."
     }
     return replayNetworkRecord(record)
