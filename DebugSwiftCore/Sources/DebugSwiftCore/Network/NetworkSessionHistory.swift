@@ -18,6 +18,8 @@ public final class NetworkSessionHistory: @unchecked Sendable {
     public static let maxRequests = 10_000
     /// Bytes of each body kept on disk. The request's own sizes still say how large it was.
     public static let bodyLimit = 64 * 1024
+    /// How long a batch that has not filled waits before it is written anyway.
+    public static let partialBatchDelay: TimeInterval = 5
 
     /// One app session as Session History lists it.
     public struct Session: Codable, Sendable, Equatable, Identifiable {
@@ -109,6 +111,8 @@ public final class NetworkSessionHistory: @unchecked Sendable {
     private let lock = NSLock()
     private let writeQueue = DispatchQueue(label: "DebugSwift.NetworkSessionHistory", qos: .utility)
     private let now: @Sendable () -> Date
+    private let partialBatchDelay: TimeInterval
+    private var partialWriteScheduled = false
     private var fileURL: URL?
     private var entries: [Entry] = []
     private var enabled = false
@@ -117,8 +121,15 @@ public final class NetworkSessionHistory: @unchecked Sendable {
     private var pendingWrites = 0
     private var session = UUID().uuidString
 
-    public init(now: @escaping @Sendable () -> Date = Date.init) {
+    /// - Parameters:
+    ///   - now: The clock retention is measured against.
+    ///   - partialBatchDelay: How long requests short of a full batch wait before they are written.
+    public init(
+        now: @escaping @Sendable () -> Date = Date.init,
+        partialBatchDelay: TimeInterval = NetworkSessionHistory.partialBatchDelay
+    ) {
         self.now = now
+        self.partialBatchDelay = partialBatchDelay
     }
 
     // MARK: - Setup
@@ -194,7 +205,11 @@ public final class NetworkSessionHistory: @unchecked Sendable {
                 entries.removeFirst(entries.count - Self.maxRequests)
             }
             pendingWrites += 1
-            if pendingWrites >= batch { scheduleWriteLocked() }
+            if pendingWrites >= batch {
+                scheduleWriteLocked()
+            } else {
+                schedulePartialWriteLocked()
+            }
             return true
         }
     }
@@ -335,6 +350,20 @@ public final class NetworkSessionHistory: @unchecked Sendable {
         let before = entries.count
         entries.removeAll { $0.startedAtMilliseconds < cutoff }
         return entries.count != before
+    }
+
+    /// Writes a batch that has not filled after `partialBatchDelay`, so the last requests of a launch
+    /// reach the file even when the app is closed before another request comes. Lock held.
+    private func schedulePartialWriteLocked() {
+        guard !partialWriteScheduled else { return }
+        partialWriteScheduled = true
+        writeQueue.asyncAfter(deadline: .now() + partialBatchDelay) { [weak self] in
+            guard let self else { return }
+            self.lock.withLock {
+                self.partialWriteScheduled = false
+                if self.pendingWrites > 0 { self.scheduleWriteLocked() }
+            }
+        }
     }
 
     /// Writes the current entries in the background, replacing the file whole. Lock held.

@@ -99,6 +99,20 @@ struct NetworkSessionHistoryTests {
         #expect(second.request(id: "a")?.responseBody == #"{"ok":true}"#)
     }
 
+    @Test func writesABatchThatDidNotFillAfterAShortDelay() async throws {
+        let folder = directory()
+        let first = NetworkSessionHistory(partialBatchDelay: 0.05)
+        first.configure(isEnabled: true, batchSize: 10)
+        first.open(directory: folder)
+        first.add(request("lonely"))
+        try await Task.sleep(nanoseconds: 400_000_000)
+
+        // The request is from 1970, so the reader's clock is too.
+        let second = NetworkSessionHistory(now: { Date(timeIntervalSince1970: 1_000) })
+        second.open(directory: folder)
+        #expect(second.request(id: "lonely") != nil)
+    }
+
     @Test func opensWithTheConfiguredRetention() {
         let now = 30 * Self.day
         let folder = directory()
