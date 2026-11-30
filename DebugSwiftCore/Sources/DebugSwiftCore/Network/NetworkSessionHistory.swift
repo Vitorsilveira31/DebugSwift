@@ -119,6 +119,20 @@ public final class NetworkSessionHistory: @unchecked Sendable {
     private var retention = NetworkSessionHistory.defaultRetentionDays
     private var batch = NetworkSessionHistory.defaultBatchSize
     private var pendingWrites = 0
+    /// Deletions made while `open` reads the file, so the merge doesn't bring them back.
+    private struct Deletions {
+        var all = false
+        var sessions = Set<String>()
+        var requests = Set<String>()
+
+        func keeps(_ entry: Entry) -> Bool {
+            !all && !sessions.contains(entry.sessionID) && !requests.contains(entry.id)
+        }
+    }
+    private var opening = 0
+    private var deletions = Deletions()
+    /// Whether the file is not read yet: before the first `open` or while one runs. Lock held.
+    private var recordsDeletions: Bool { opening > 0 || fileURL == nil }
     private var session = UUID().uuidString
 
     /// - Parameters:
@@ -139,13 +153,18 @@ public final class NetworkSessionHistory: @unchecked Sendable {
     /// it reads and decodes the whole file. Requests added before or while it runs are kept. Opening
     /// again writes what is pending first, then reads the file back; the session stays the same.
     public func open(directory: URL) {
-        lock.withLock { if pendingWrites > 0 { scheduleWriteLocked() } }
+        lock.withLock {
+            if pendingWrites > 0 { scheduleWriteLocked() }
+            opening += 1
+        }
         writeQueue.sync {}
         let url = directory.appendingPathComponent(Self.fileName, isDirectory: false)
         let saved = (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(File.self, from: $0) }
         lock.withLock {
             fileURL = url
-            let loaded = saved?.requests ?? []
+            let loaded = (saved?.requests ?? []).filter(deletions.keeps)
+            opening -= 1
+            if opening == 0 { deletions = Deletions() }
             let loadedIDs = Set(loaded.map(\.id))
             // Requests added while the file was being read are not in it yet.
             entries = loaded + entries.filter { !loadedIDs.contains($0.id) }
@@ -199,7 +218,8 @@ public final class NetworkSessionHistory: @unchecked Sendable {
     /// Answers false when saving is off or the request is not kept.
     @discardableResult
     public func add(_ request: NetworkInspectorRequest, sanitizer: NetworkSanitizer? = nil) -> Bool {
-        guard Self.isPersistable(request) else { return false }
+        // Masking parses the bodies: skip it while saving is off or for what is not kept.
+        guard Self.isPersistable(request), isEnabled else { return false }
         let clean = sanitizer.map { $0.sanitize(request) } ?? request
         return lock.withLock {
             guard enabled, !entries.contains(where: { $0.id == clean.id }) else { return false }
@@ -309,7 +329,8 @@ public final class NetworkSessionHistory: @unchecked Sendable {
     @discardableResult
     public func remove(id: String) -> Bool {
         lock.withLock {
-            guard let index = entries.firstIndex(where: { $0.id == id }) else { return false }
+            if recordsDeletions { deletions.requests.insert(id) }
+            guard let index = entries.firstIndex(where: { $0.id == id }) else { return recordsDeletions }
             entries.remove(at: index)
             scheduleWriteLocked()
             return true
@@ -320,10 +341,11 @@ public final class NetworkSessionHistory: @unchecked Sendable {
     @discardableResult
     public func deleteSession(id: String) -> Bool {
         lock.withLock {
+            if recordsDeletions { deletions.sessions.insert(id) }
             let before = entries.count
             entries.removeAll { $0.sessionID == id }
             if id == session { session = UUID().uuidString }
-            guard entries.count != before else { return false }
+            guard entries.count != before || recordsDeletions else { return false }
             scheduleWriteLocked()
             return true
         }
@@ -332,6 +354,7 @@ public final class NetworkSessionHistory: @unchecked Sendable {
     /// Deletes every saved session and starts a new one.
     public func clearAll() {
         lock.withLock {
+            if recordsDeletions { deletions.all = true }
             entries.removeAll()
             session = UUID().uuidString
             scheduleWriteLocked()

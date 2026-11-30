@@ -159,6 +159,32 @@ struct NetworkSessionHistoryTests {
         #expect(file.contains("early"))
     }
 
+    @Test func aClearDuringOpenIsNotUndoneByTheFile() async throws {
+        let folder = directory()
+        let writer = history()
+        writer.configure(batchSize: 10_000)
+        writer.open(directory: folder)
+        (0 ..< 2_000).forEach { writer.add(request("r\($0)")) }
+        writer.flush()
+
+        let reader = history()
+        let opened = Task.detached { reader.open(directory: folder) }
+        // Clear before or while the file is read: either way the saved requests stay gone.
+        reader.clearAll()
+        await opened.value
+        #expect(reader.allRequests().isEmpty)
+    }
+
+    @Test func masksNothingWhileOff() {
+        final class Calls: @unchecked Sendable { var count = 0 }
+        let calls = Calls()
+        var sanitizer = NetworkSanitizer.default
+        sanitizer.customBodyRedactor = { body, _ in calls.count += 1; return body }
+        let history = NetworkSessionHistory()
+        history.add(request("a"), sanitizer: sanitizer)
+        #expect(calls.count == 0)
+    }
+
     @Test func opensWithTheConfiguredRetention() {
         let now = 30 * Self.day
         let folder = directory()
