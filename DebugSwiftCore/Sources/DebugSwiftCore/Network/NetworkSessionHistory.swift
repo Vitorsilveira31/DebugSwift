@@ -353,7 +353,10 @@ public final class NetworkSessionHistory: @unchecked Sendable {
             let url = request.url.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !url.isEmpty,
                   // A method the matcher can't name would become "any method"; leave it out.
-                  let method = HTTPMethod(rawValue: request.method.trimmingCharacters(in: .whitespacesAndNewlines).uppercased())
+                  let method = HTTPMethod(rawValue: request.method.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()),
+                  // A body that isn't UTF-8 (UTF-16 JSON) is read in its own encoding; one that can't
+                  // be read would answer with nothing, so it makes no rule.
+                  let body = Self.answerText(request)
             else { return nil }
             // Saved URLs are masked; a masked value becomes a wildcard so the rule still answers
             // the real request without the credential being kept.
@@ -361,7 +364,7 @@ public final class NetworkSessionHistory: @unchecked Sendable {
                 pattern: masked.reduce(url) { $0.replacingOccurrences(of: $1, with: "*") },
                 method: method,
                 status: Int(request.statusCode.trimmingCharacters(in: .whitespacesAndNewlines)),
-                body: request.decryptedResponseBody.isEmpty ? request.responseBody : request.decryptedResponseBody,
+                body: body,
                 isMasked: masked.contains { url.contains($0) }
             )
         }
@@ -443,6 +446,18 @@ public final class NetworkSessionHistory: @unchecked Sendable {
     }
 
     // MARK: - Private
+
+    /// The text a rule answers with: the decrypted body when there is one, else the response read
+    /// in its declared or detected encoding. Nil when the response has bytes but no readable text.
+    static func answerText(_ request: NetworkInspectorRequest) -> String? {
+        if !request.decryptedResponseBody.isEmpty { return request.decryptedResponseBody }
+        let bytes = request.responseBodyBase64.flatMap { Data(base64Encoded: $0) } ?? Data(request.responseBody.utf8)
+        if bytes.isEmpty { return "" }
+        // The row's own text reads every body as UTF-8, which turns UTF-16 into text with NULs.
+        let contentType = request.responseHeaders.first { $0.key.caseInsensitiveCompare("Content-Type") == .orderedSame }?.value
+        return NetworkSanitizer.decodedText(of: bytes, contentType: contentType)
+            ?? (request.responseBody.isEmpty ? nil : request.responseBody)
+    }
 
     /// At most `bodyLimit` bytes. A UTF-8 text body is cut at the end of its last whole character, so
     /// what is kept still reads as text; other bytes are cut where the limit falls.

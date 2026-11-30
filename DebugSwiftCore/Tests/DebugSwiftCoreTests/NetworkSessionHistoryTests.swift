@@ -224,6 +224,17 @@ struct NetworkSessionHistoryTests {
         #expect(history.rewriteRules(sessionID: history.activeSessionID).isEmpty)
     }
 
+    @Test func aUTF16ResponseBecomesARuleWithItsText() throws {
+        let history = history()
+        history.add(NetworkInspectorRequest(
+            id: "u16", url: "https://a.test/u16", method: "GET", statusCode: "200", startedAtMilliseconds: 1_000_000,
+            durationMilliseconds: 1, requestHeaders: [:], responseHeaders: ["Content-Type": "application/json; charset=utf-16le"],
+            requestBody: Data(), responseBody: try #require(#"{"ok":true}"#.data(using: .utf16LittleEndian))
+        ), sanitizer: .default)
+        let rule = try #require(history.rewriteRules(sessionID: history.activeSessionID).first)
+        #expect(rule.responseBody == #"{"ok":true}"#)
+    }
+
     @Test func aMaskedURLWithTwoDifferentAnswersBecomesNoRule() {
         let history = history()
         func get(_ id: String, token: String, body: String) -> NetworkInspectorRequest {
