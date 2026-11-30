@@ -19,6 +19,9 @@ import debug.swift.android.exportHar
 import debug.swift.android.failNextNetworkRequest
 import debug.swift.android.matchingNetworkRewriteRule
 import debug.swift.android.networkInspectorSnapshotJSON
+import debug.swift.android.networkSessionHistorySnapshotJSON
+import debug.swift.android.networkSessionRequestsSnapshotJSON
+import debug.swift.android.performNetworkSessionHistoryAction
 import debug.swift.android.pushStateJSON
 import debug.swift.android.setDocumentationRecording
 import debug.swift.android.writeAgentSnapshot
