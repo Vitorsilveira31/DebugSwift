@@ -410,7 +410,9 @@ fun AndroidDebugTools.performNetworkInspectorAction(featureID: String, actionID:
         }
         "delete" -> {
             if (featureID == "network_history") networkHistoryRecords.removeAll { it.id == record.id }
-            else storeCall("store.remove", JSONObject().put("id", record.id))
+            else if (!storeCall("store.remove", JSONObject().put("id", record.id)).optBoolean("removed")) {
+                return "This request is no longer available."
+            }
             persistNetworkHistory()
             publishEvent("network", "Removed ${record.method} ${record.url}")
             "Request removed."

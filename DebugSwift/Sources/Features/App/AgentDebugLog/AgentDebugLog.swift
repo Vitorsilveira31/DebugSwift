@@ -279,7 +279,7 @@ final class AgentDebugLog: @unchecked Sendable {
         let logPath = currentLogPath()
         let info = Bundle.main.infoDictionary ?? [:]
         let sanitizer = DebugSwift.Network.shared.sanitizer
-        let requests = NetworkCaptureStore.shared.requests(featureID: "http").suffix(AgentSnapshot.defaultRequestLimit).map { request in
+        let requests = NetworkCaptureStore.shared.all().suffix(AgentSnapshot.defaultRequestLimit).map { request in
             AgentSnapshot.Request(
                 method: request.method,
                 url: sanitizer.sanitize(url: request.url),

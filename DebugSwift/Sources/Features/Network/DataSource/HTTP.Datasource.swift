@@ -67,7 +67,7 @@ final class HttpDatasource: @unchecked Sendable {
         }
         
         if model.isWebView {
-            store.webViewCapacity = DebugSwift.WKWebView.shared.maxStoredRequests
+            store.webViewCapacity = Self.webViewCapacity(total: store.capacity)
         }
         guard store.add(model.inspectorRequest) else { return false }
         EventBusSubscriber.shared.publish(DebugEvent(
@@ -87,6 +87,13 @@ final class HttpDatasource: @unchecked Sendable {
     func removeAll() {
         store.removeAll()
     }
+
+    /// `DebugSwift.WKWebView.maxStoredRequests`, with an explicit 0 read as documented: no WebView
+    /// limit beyond the store's own capacity.
+    private static func webViewCapacity(total: Int) -> Int {
+        let saved = UserDefaults.standard.object(forKey: "DebugSwift.WKWebView.maxStoredRequests") as? Int
+        return saved == 0 ? total : DebugSwift.WKWebView.shared.maxStoredRequests
+    }
 }
 
 extension HttpModel {
@@ -105,7 +112,7 @@ extension HttpModel {
             statusCode: statusCode ?? "0",
             startedAtMilliseconds: startedAtMilliseconds,
             timestamp: startTime ?? "",
-            durationMilliseconds: Int((duration * 1_000).rounded()),
+            durationMilliseconds: Self.milliseconds(seconds: duration),
             requestHeaders: Self.stringHeaders(requestHeaderFields),
             responseHeaders: Self.stringHeaders(responseHeaderFields),
             requestBody: requestData ?? Data(),
@@ -115,6 +122,11 @@ extension HttpModel {
             error: errorLocalizedDescription ?? errorDescription ?? "",
             source: isWebView ? NetworkCaptureStore.webViewSource : NetworkCaptureStore.httpSource
         )
+    }
+
+    /// Milliseconds as an `Int`; a duration no `Int` holds (a page can report any number) reads as 0.
+    private static func milliseconds(seconds: Double) -> Int {
+        Int(exactly: (seconds * 1_000).rounded()) ?? 0
     }
 
     private static func stringHeaders(_ headers: [String: Any]?) -> [String: String] {

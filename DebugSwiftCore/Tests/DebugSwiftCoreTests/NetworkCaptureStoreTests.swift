@@ -68,6 +68,26 @@ struct NetworkCaptureStoreTests {
         #expect(store.all().map(\.id) == ["http", "w2"])
     }
 
+    @Test func aWebViewRequestThatFillsTheStoreDropsAWebViewRow() {
+        let store = NetworkCaptureStore(capacity: 2, webViewCapacity: 1)
+        store.add(request("h1"))
+        store.add(request("h2"))
+        store.add(request("w1", source: "webview"))
+        #expect(store.all().map(\.id) == ["h1", "h2"])
+        store.add(request("h3"))
+        #expect(store.all().map(\.id) == ["h2", "h3"])
+    }
+
+    @Test func keepsWebViewRequestsWhileThereIsRoom() {
+        let store = NetworkCaptureStore(capacity: 3, webViewCapacity: 2)
+        store.add(request("w1", source: "webview"))
+        store.add(request("h1"))
+        store.add(request("w2", source: "webview"))
+        #expect(store.all().map(\.id) == ["w1", "h1", "w2"])
+        store.add(request("h2"))
+        #expect(store.all().map(\.id) == ["h1", "w2", "h2"])
+    }
+
     @Test func removesOneRequest() {
         let store = NetworkCaptureStore()
         store.add(request("a"))
@@ -91,7 +111,7 @@ struct NetworkCaptureStoreTests {
         #expect(store.harJSON(featureID: "graphql") == nil)
     }
 
-    @Test func aFailedRequestExportsItsErrorAsTheResponse() {
+    @Test func aFailedRequestExportsStatusZeroWithoutItsError() {
         let capture = request("a", status: "0", error: "offline").harCapture
         #expect(capture.response.status == 0)
         #expect(capture.response.body == "ok")
@@ -100,7 +120,7 @@ struct NetworkCaptureStoreTests {
             durationMilliseconds: 0, requestHeaders: [:], responseHeaders: [:], requestBody: Data(),
             responseBody: Data(), error: "offline"
         )
-        #expect(empty.harCapture.response.body == "offline")
+        #expect(empty.harCapture.response.body == nil)
         #expect(empty.harCapture.time == 0)
     }
 

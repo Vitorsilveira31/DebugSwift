@@ -127,27 +127,29 @@ public final class NetworkCaptureStore: @unchecked Sendable {
         }
     }
 
-    /// Drops WebView requests past their limit first, so they never push out an HTTP request, then
-    /// the oldest of all past `capacity`. Call with the lock held.
+    /// Drops WebView requests past their limit, then, past `capacity`, the oldest WebView request
+    /// while there is one and the oldest request after that, so a WebView request never pushes out an
+    /// HTTP one. Call with the lock held.
     private func trim() {
         let webViewCount = requests.count { $0.source == Self.webViewSource }
-        if webViewCount > storedWebViewCapacity {
-            var excess = webViewCount - storedWebViewCapacity
-            requests.removeAll { request in
-                guard excess > 0, request.source == Self.webViewSource else { return false }
-                excess -= 1
-                return true
-            }
+        let webViewExcess = max(webViewCount - storedWebViewCapacity, 0)
+        var totalExcess = max(requests.count - webViewExcess - storedCapacity, 0)
+        var webViewToDrop = min(webViewExcess + totalExcess, webViewCount)
+        totalExcess -= webViewToDrop - webViewExcess
+        requests.removeAll { request in
+            guard webViewToDrop > 0, request.source == Self.webViewSource else { return false }
+            webViewToDrop -= 1
+            return true
         }
-        if requests.count > storedCapacity {
-            requests.removeFirst(requests.count - storedCapacity)
+        if totalExcess > 0 {
+            requests.removeFirst(min(totalExcess, requests.count))
         }
     }
 }
 
 public extension NetworkInspectorRequest {
-    /// The HAR view of this request. A request without a response exports as status 0 with the
-    /// error as body.
+    /// The HAR view of this request. A request without a response exports as status 0; its error is
+    /// not exported, since it is free text no masking rule covers.
     var harCapture: HARCapture {
         let requestBody = requestBodyBase64.flatMap { Data(base64Encoded: $0) }
         let responseBody = responseBodyBase64.flatMap { Data(base64Encoded: $0) }
@@ -162,7 +164,7 @@ public extension NetworkInspectorRequest {
             response: HARResponse(
                 status: status,
                 headers: responseHeaders,
-                body: Self.harBody(text: self.responseBody, data: responseBody) ?? (error.isEmpty ? nil : error)
+                body: Self.harBody(text: self.responseBody, data: responseBody)
             ),
             startedDateTime: Date(timeIntervalSince1970: Double(timestampMilliseconds) / 1_000),
             time: Double(durationMilliseconds)
