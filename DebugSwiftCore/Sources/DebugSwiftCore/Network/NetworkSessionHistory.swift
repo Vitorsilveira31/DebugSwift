@@ -56,7 +56,7 @@ public final class NetworkSessionHistory: @unchecked Sendable {
         init(sessionID: String, request: NetworkInspectorRequest) {
             func bytes(_ base64: String?, _ text: String) -> Data {
                 let data = base64.flatMap { Data(base64Encoded: $0) } ?? Data(text.utf8)
-                return data.count > NetworkSessionHistory.bodyLimit ? data.prefix(NetworkSessionHistory.bodyLimit) : data
+                return NetworkSessionHistory.truncated(data)
             }
             self.sessionID = sessionID
             id = request.id
@@ -343,6 +343,19 @@ public final class NetworkSessionHistory: @unchecked Sendable {
 
     // MARK: - Private
 
+    /// At most `bodyLimit` bytes. A UTF-8 text body is cut at the end of its last whole character, so
+    /// what is kept still reads as text; other bytes are cut where the limit falls.
+    static func truncated(_ data: Data) -> Data {
+        guard data.count > bodyLimit else { return data }
+        var cut = Data(data.prefix(bodyLimit))
+        guard String(data: data, encoding: .utf8) != nil else { return cut }
+        // A character is at most 4 bytes, so at most 3 trailing bytes belong to a cut one.
+        for _ in 0 ..< 3 where String(data: cut, encoding: .utf8) == nil {
+            cut.removeLast()
+        }
+        return cut
+    }
+
     /// Drops requests older than the retention window. Answers whether any went. Lock held.
     @discardableResult
     private func pruneLocked() -> Bool {
@@ -366,10 +379,12 @@ public final class NetworkSessionHistory: @unchecked Sendable {
         }
     }
 
-    /// Writes the current entries in the background, replacing the file whole. Lock held.
+    /// Writes the current entries in the background, replacing the file whole, expired ones left out.
+    /// Lock held.
     private func scheduleWriteLocked() {
         pendingWrites = 0
         guard let url = fileURL else { return }
+        pruneLocked()
         let file = File(requests: entries)
         writeQueue.async {
             guard let data = try? JSONEncoder().encode(file) else { return }

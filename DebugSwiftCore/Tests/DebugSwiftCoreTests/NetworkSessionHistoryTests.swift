@@ -101,7 +101,7 @@ struct NetworkSessionHistoryTests {
 
     @Test func writesABatchThatDidNotFillAfterAShortDelay() async throws {
         let folder = directory()
-        let first = NetworkSessionHistory(partialBatchDelay: 0.05)
+        let first = NetworkSessionHistory(now: { Date(timeIntervalSince1970: 1_000) }, partialBatchDelay: 0.05)
         first.configure(isEnabled: true, batchSize: 10)
         first.open(directory: folder)
         first.add(request("lonely"))
@@ -111,6 +111,31 @@ struct NetworkSessionHistoryTests {
         let second = NetworkSessionHistory(now: { Date(timeIntervalSince1970: 1_000) })
         second.open(directory: folder)
         #expect(second.request(id: "lonely") != nil)
+    }
+
+    @Test func aCutTextBodyEndsOnAWholeCharacter() throws {
+        let history = history()
+        let text = String(repeating: "x", count: NetworkSessionHistory.bodyLimit - 1) + "é tail"
+        history.add(request("accent", contentType: "text/plain", body: text))
+        let saved = try #require(history.request(id: "accent"))
+        #expect(saved.responseBody == String(repeating: "x", count: NetworkSessionHistory.bodyLimit - 1))
+    }
+
+    @Test func writingLeavesOutRequestsThatExpiredSinceTheyWereAdded() async throws {
+        final class Clock: @unchecked Sendable { var milliseconds: Int64 = 30 * 86_400_000 }
+        let clock = Clock()
+        let folder = directory()
+        let history = NetworkSessionHistory(now: { Date(timeIntervalSince1970: Double(clock.milliseconds) / 1_000) })
+        history.configure(isEnabled: true, retentionDays: 1, batchSize: 1)
+        history.open(directory: folder)
+        history.add(request("first", at: clock.milliseconds))
+        clock.milliseconds += 2 * Self.day
+        history.add(request("second", at: clock.milliseconds))
+        history.flush()
+
+        let file = try String(contentsOf: folder.appendingPathComponent(NetworkSessionHistory.fileName), encoding: .utf8)
+        #expect(!file.contains("first"))
+        #expect(file.contains("second"))
     }
 
     @Test func opensWithTheConfiguredRetention() {
