@@ -119,6 +119,10 @@ public final class NetworkSessionHistory: @unchecked Sendable {
     private var retention = NetworkSessionHistory.defaultRetentionDays
     private var batch = NetworkSessionHistory.defaultBatchSize
     private var pendingWrites = 0
+    /// Bumped whenever the entries should reach the file; the writer clears `writerActive` only once
+    /// what it wrote is the latest.
+    private var generation = 0
+    private var writerActive = false
     /// Deletions made while `open` reads the file, so the merge doesn't bring them back.
     private struct Deletions {
         var all = false
@@ -167,8 +171,8 @@ public final class NetworkSessionHistory: @unchecked Sendable {
             if opening == 0 { deletions = Deletions() }
             let loadedIDs = Set(loaded.map(\.id))
             // Requests added while the file was being read are not in it yet.
-            entries = loaded + entries.filter { !loadedIDs.contains($0.id) }
-            pruneLocked()
+            entries = (loaded + entries.filter { !loadedIDs.contains($0.id) })
+                .sorted { $0.startedAtMilliseconds < $1.startedAtMilliseconds }
             scheduleWriteLocked()
         }
     }
@@ -223,10 +227,11 @@ public final class NetworkSessionHistory: @unchecked Sendable {
         let clean = sanitizer.map { $0.sanitize(request) } ?? request
         return lock.withLock {
             guard enabled, !entries.contains(where: { $0.id == clean.id }) else { return false }
-            entries.append(Entry(sessionID: session, request: clean))
-            if entries.count > Self.maxRequests {
-                entries.removeFirst(entries.count - Self.maxRequests)
-            }
+            // Kept in start order: requests can finish in another order than they started.
+            let entry = Entry(sessionID: session, request: clean)
+            let index = entries.lastIndex { $0.startedAtMilliseconds <= entry.startedAtMilliseconds }.map { $0 + 1 } ?? 0
+            entries.insert(entry, at: index)
+            capLocked()
             pendingWrites += 1
             if pendingWrites >= batch {
                 scheduleWriteLocked()
@@ -301,16 +306,24 @@ public final class NetworkSessionHistory: @unchecked Sendable {
     }
 
     /// Response Modifier rules that answer each distinct request of a session as it was answered,
-    /// matching the exact URL and method.
+    /// matching its URL and method: exactly, or with a wildcard where the URL had a masked value.
+    /// Requests whose method the matcher can't name are left out.
     public func rewriteRules(sessionID: String) -> [ResponseBodyRewriteRule] {
         var seen = Set<String>()
         return requests(sessionID: sessionID).compactMap { request in
-            let pattern = request.url.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !pattern.isEmpty else { return nil }
-            let method = HTTPMethod(rawValue: request.method.trimmingCharacters(in: .whitespacesAndNewlines).uppercased())
+            let url = request.url.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !url.isEmpty,
+                  // A method the matcher can't name would become "any method"; leave it out.
+                  let method = HTTPMethod(rawValue: request.method.trimmingCharacters(in: .whitespacesAndNewlines).uppercased())
+            else { return nil }
+            // Saved URLs are masked: a masked value matches any value, so the rule still answers
+            // the real request without the credential being kept.
+            let masked = [NetworkSanitizer.redactedValue, "%3Credacted%3E", "%3credacted%3e"]
+            let isMasked = masked.contains { url.contains($0) }
+            let pattern = masked.reduce(url) { $0.replacingOccurrences(of: $1, with: "*") }
             let status = Int(request.statusCode.trimmingCharacters(in: .whitespacesAndNewlines))
             let body = request.decryptedResponseBody.isEmpty ? request.responseBody : request.decryptedResponseBody
-            let key = [pattern, method?.rawValue ?? "", status.map(String.init) ?? "", body].joined(separator: "\u{1F}")
+            let key = [pattern, method.rawValue, status.map(String.init) ?? "", body].joined(separator: "\u{1F}")
             guard seen.insert(key).inserted else { return nil }
             return ResponseBodyRewriteRule(
                 urlPattern: pattern,
@@ -318,7 +331,7 @@ public final class NetworkSessionHistory: @unchecked Sendable {
                 responseStatusCode: status,
                 httpMethod: method,
                 isEnabled: true,
-                matchType: .exact
+                matchType: isMasked ? .wildcard : .exact
             )
         }
     }
@@ -367,6 +380,14 @@ public final class NetworkSessionHistory: @unchecked Sendable {
         writeQueue.sync {}
     }
 
+    /// Whether a saved request body was cut to `bodyLimit`, so replaying it would send part of it.
+    /// Masking can change a body's length, so only a body that reached the limit counts.
+    public static func isTruncated(_ request: NetworkInspectorRequest) -> Bool {
+        let kept = request.requestBodyData.count
+        // A cut text body ends on a whole character, up to 3 bytes short of the limit.
+        return kept >= bodyLimit - 3 && request.requestBytes > kept
+    }
+
     // MARK: - Private
 
     /// At most `bodyLimit` bytes. A UTF-8 text body is cut at the end of its last whole character, so
@@ -382,13 +403,22 @@ public final class NetworkSessionHistory: @unchecked Sendable {
         return cut
     }
 
-    /// Drops requests older than the retention window. Answers whether any went. Lock held.
+    /// Drops requests older than the retention window, then the oldest past `maxRequests`. Answers
+    /// whether any went. Lock held.
     @discardableResult
     private func pruneLocked() -> Bool {
         let cutoff = Int64((now().timeIntervalSince1970 - Double(retention) * 86_400) * 1_000)
         let before = entries.count
         entries.removeAll { $0.startedAtMilliseconds < cutoff }
+        capLocked()
         return entries.count != before
+    }
+
+    /// Drops the oldest requests past `maxRequests`; entries are in start order. Lock held.
+    private func capLocked() {
+        if entries.count > Self.maxRequests {
+            entries.removeFirst(entries.count - Self.maxRequests)
+        }
     }
 
     /// Writes a batch that has not filled after `partialBatchDelay`, so the last requests of a launch
@@ -407,16 +437,45 @@ public final class NetworkSessionHistory: @unchecked Sendable {
 
     /// Writes the current entries in the background, replacing the file whole, expired ones left out.
     /// Lock held.
+    ///
+    /// One writer runs at a time and writes the latest entries when it runs, so a burst of captures
+    /// queues one write, not a snapshot each. A failed write leaves the requests pending, so the
+    /// next capture, `flush` or `open` tries again.
     private func scheduleWriteLocked() {
         // Before `open` there is no file yet; the requests stay pending and `open` writes them.
-        guard let url = fileURL else { return }
+        guard fileURL != nil else { return }
         pendingWrites = 0
-        pruneLocked()
-        let file = File(requests: entries)
-        writeQueue.async {
-            guard let data = try? JSONEncoder().encode(file) else { return }
-            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try? data.write(to: url, options: .atomic)
+        generation += 1
+        guard !writerActive else { return }
+        writerActive = true
+        writeQueue.async { [weak self] in self?.drainWrites() }
+    }
+
+    /// Runs on `writeQueue`: writes until what is on disk is the latest, or a write fails.
+    private func drainWrites() {
+        while true {
+            let (url, file, written): (URL?, File, Int) = lock.withLock {
+                pruneLocked()
+                return (fileURL, File(requests: entries), generation)
+            }
+            guard let url else { lock.withLock { writerActive = false }; return }
+            let saved = (try? JSONEncoder().encode(file)).map { data in
+                (try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)) != nil
+                    && (try? data.write(to: url, options: .atomic)) != nil
+            } ?? false
+            let done: Bool = lock.withLock {
+                if !saved {
+                    pendingWrites = max(pendingWrites, 1)
+                    writerActive = false
+                    return true
+                }
+                if written == generation {
+                    writerActive = false
+                    return true
+                }
+                return false
+            }
+            if done { return }
         }
     }
 }

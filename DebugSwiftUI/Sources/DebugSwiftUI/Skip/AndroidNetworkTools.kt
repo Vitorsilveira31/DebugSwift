@@ -63,6 +63,11 @@ internal fun AndroidDebugTools.exportWebSockets(context: Context): File =
 internal fun AndroidDebugTools.historyCall(operation: String, arguments: JSONObject = JSONObject()): JSONObject =
     storeCall(operation, arguments)
 
+/** One saved request, or null when it is gone. */
+internal fun AndroidDebugTools.historyRecord(id: String): NetworkRecord? =
+    historyCall("history.request", JSONObject().put("id", id)).optJSONObject("record")
+        ?.takeIf { it.length() > 0 }?.let { recordFromRow(it) }
+
 /** Every saved request inside the retention window, oldest first. */
 internal fun AndroidDebugTools.historyRecords(): List<NetworkRecord> = recordsFromJSON(historyCall("history.all").optString("json"))
 
@@ -183,9 +188,12 @@ fun AndroidDebugTools.shareNetworkSessionRequestLog(text: String): String {
 }
 
 fun AndroidDebugTools.replayNetworkSessionRequest(requestID: String): String {
-    val row = historyCall("history.request", JSONObject().put("id", requestID)).optJSONObject("record")
-    if (row == null || row.length() == 0) return "This request is no longer available."
-    val record = recordFromRow(row)
+    val record = historyRecord(requestID) ?: return "This request is no longer available."
+    // As DebugSwiftCore's `isTruncated`: only a body that reached the 64 KB limit was cut.
+    val kept = record.requestBody.toByteArray(StandardCharsets.UTF_8).size
+    if (kept >= 64 * 1024 - 3 && record.requestBytes > kept) {
+        return "This request can't be replayed: Session History kept only part of its body."
+    }
     return replayNetworkRecord(record)
 }
 
@@ -240,8 +248,8 @@ fun AndroidDebugTools.performNetworkInspectorAction(featureID: String, actionID:
         return shareExport(file, context)
     }
 
-    val record = (if (featureID == "network_history") historyRecords() else capturedRecords(featureID))
-        .firstOrNull { it.id == requestID }
+    val record = (if (featureID == "network_history") historyRecord(requestID)
+        else capturedRecords(featureID).firstOrNull { it.id == requestID })
         ?: return "This request is no longer available."
 
     return when (actionID) {

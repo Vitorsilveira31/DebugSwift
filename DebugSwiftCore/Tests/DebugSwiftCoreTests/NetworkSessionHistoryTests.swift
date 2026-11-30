@@ -185,6 +185,44 @@ struct NetworkSessionHistoryTests {
         #expect(calls.count == 0)
     }
 
+    @Test func keepsRequestsInStartOrderAndDropsTheOldestStarted() {
+        let history = history()
+        history.add(request("late", at: 1_000_200))
+        history.add(request("early", at: 1_000_100))
+        #expect(history.allRequests().map(\.id) == ["early", "late"])
+    }
+
+    @Test func aMaskedURLBecomesAWildcardRuleAndAnUnnamedMethodNone() throws {
+        let history = history()
+        history.add(request("a"), sanitizer: .default)
+        history.add(NetworkInspectorRequest(
+            id: "dav", url: "https://a.test/dav", method: "PROPFIND", statusCode: "207",
+            startedAtMilliseconds: 1_000_100, durationMilliseconds: 1, requestHeaders: [:],
+            responseHeaders: ["Content-Type": "application/json"], requestBody: Data(), responseBody: Data("{}".utf8)
+        ))
+        let rules = history.rewriteRules(sessionID: history.activeSessionID)
+        let rule = try #require(rules.first)
+        #expect(rules.count == 1)
+        #expect(rule.urlPattern == "https://a.test/a?token=*")
+        #expect(rule.matchType == .wildcard)
+        #expect("https://a.test/a?token=secret".matches(wildcardPattern: rule.urlPattern, strategy: .full))
+    }
+
+    @Test func onlyABodyCutAtTheLimitCountsAsTruncated() throws {
+        let history = history()
+        func post(_ id: String, _ body: String) -> NetworkInspectorRequest {
+            NetworkInspectorRequest(
+                id: id, url: "https://a.test/\(id)", method: "POST", statusCode: "200", startedAtMilliseconds: 1_000_000,
+                durationMilliseconds: 1, requestHeaders: ["Content-Type": "application/json"],
+                responseHeaders: ["Content-Type": "application/json"], requestBody: Data(body.utf8), responseBody: Data()
+            )
+        }
+        history.add(post("big", String(repeating: "x", count: NetworkSessionHistory.bodyLimit + 1)))
+        history.add(post("masked", #"{"password":"a-very-long-secret-value"}"#), sanitizer: .default)
+        #expect(NetworkSessionHistory.isTruncated(try #require(history.request(id: "big"))))
+        #expect(!NetworkSessionHistory.isTruncated(try #require(history.request(id: "masked"))))
+    }
+
     @Test func opensWithTheConfiguredRetention() {
         let now = 30 * Self.day
         let folder = directory()

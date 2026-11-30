@@ -47,12 +47,15 @@ public extension DebugSwift.Network {
     func replaySharedSessionRequest(id requestID: String) async -> String {
         guard let request = NetworkSessionHistory.shared.request(id: requestID),
               let url = URL(string: request.url) else { return "This request is no longer available." }
+        let body = request.requestBodyData
+        guard !NetworkSessionHistory.isTruncated(request) else {
+            return "This request can't be replayed: Session History kept only part of its body."
+        }
         var urlRequest = URLRequest(url: url)
         urlRequest.httpMethod = request.method
         request.requestHeaders.forEach { key, value in
             urlRequest.setValue(value, forHTTPHeaderField: key)
         }
-        let body = request.requestBodyData
         urlRequest.httpBody = body.isEmpty ? nil : body
         URLSession.shared.dataTask(with: urlRequest).resume()
         return "Request replay started. Its response will appear in the request list. Masked credentials from the saved history are not resent."
