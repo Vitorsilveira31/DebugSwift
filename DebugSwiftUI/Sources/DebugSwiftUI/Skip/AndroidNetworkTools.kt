@@ -52,6 +52,7 @@ fun AndroidDebugTools.exportHar(featureID: String = "network_history"): File? {
                 .put("responseBody", record.responseBody)
         )
     }
+    if (entries.length() == 0) return null
     val reply = JSONObject(DebugSwiftCoreBridge.call("har.encode", JSONObject().put("records", entries).toString()))
     val file = File(context.cacheDir, "debugswift-${System.currentTimeMillis()}.har")
     file.writeText(reply.optString("json"))

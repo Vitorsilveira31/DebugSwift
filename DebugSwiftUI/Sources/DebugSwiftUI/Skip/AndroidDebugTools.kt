@@ -83,6 +83,7 @@ object AndroidDebugTools {
     internal const val TAG = "DebugSwift"
     internal const val PREFS = "debugswift.android"
     internal const val MAX_RECORDS = 500
+    internal const val CLEAR_FAILED = "The request list could not be cleared."
     internal const val MAX_NETWORK_HISTORY_RECORDS = 10_000
     internal const val NETWORK_HISTORY_RETENTION_MS = 7L * 24 * 60 * 60 * 1_000
     internal const val MAX_WEBSOCKET_CONNECTIONS = 200
@@ -983,20 +984,20 @@ object AndroidDebugTools {
     internal fun clear(featureID: String): String {
         when (featureID) {
             "http" -> {
-                storeCall("store.clear", JSONObject().put("featureID", "http"))
+                if (!storeCall("store.clear", JSONObject().put("featureID", "http")).has("count")) return CLEAR_FAILED
                 networkFilter = ""
                 persistNetworkHistory()
                 publishEvent("network", "HTTP history cleared")
                 return "HTTP history cleared."
             }
             "graphql" -> {
-                storeCall("store.clear", JSONObject().put("featureID", "graphql"))
+                if (!storeCall("store.clear", JSONObject().put("featureID", "graphql")).has("count")) return CLEAR_FAILED
                 persistNetworkHistory()
                 publishEvent("network", "GraphQL history cleared")
                 return "GraphQL history cleared."
             }
             "webview_network" -> {
-                storeCall("store.clear", JSONObject().put("featureID", "webview_network"))
+                if (!storeCall("store.clear", JSONObject().put("featureID", "webview_network")).has("count")) return CLEAR_FAILED
                 webViewHosts.clear()
                 persistNetworkHistory()
                 publishEvent("network", "WebView history cleared")
@@ -1006,7 +1007,7 @@ object AndroidDebugTools {
                 return clearWebSocketHistory()
             }
             "har_export" -> {
-                storeCall("store.clear", JSONObject().put("featureID", "http"))
+                if (!storeCall("store.clear", JSONObject().put("featureID", "http")).has("count")) return CLEAR_FAILED
                 networkFilter = ""
                 persistNetworkHistory()
                 publishEvent("network", "HTTP history cleared")
