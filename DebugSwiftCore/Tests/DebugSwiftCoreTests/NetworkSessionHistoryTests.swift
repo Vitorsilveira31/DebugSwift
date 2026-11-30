@@ -138,6 +138,17 @@ struct NetworkSessionHistoryTests {
         #expect(file.contains("second"))
     }
 
+    @Test func reopeningKeepsRequestsTheFileDoesNotHaveYet() {
+        let folder = directory()
+        let history = history()
+        history.open(directory: folder)
+        history.configure(batchSize: 100)
+        history.add(request("kept"))
+        // Opening writes what is pending first; a request the file lacks must still survive.
+        history.open(directory: folder)
+        #expect(history.request(id: "kept") != nil)
+    }
+
     @Test func opensWithTheConfiguredRetention() {
         let now = 30 * Self.day
         let folder = directory()

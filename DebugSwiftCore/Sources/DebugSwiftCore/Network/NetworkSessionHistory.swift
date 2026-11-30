@@ -136,8 +136,8 @@ public final class NetworkSessionHistory: @unchecked Sendable {
 
     /// Reads the saved requests from `directory`, drops the expired ones and rewrites the file.
     /// Call at launch, after `configure`, whose retention decides what expired, and before anything
-    /// is added. Opening again writes what is pending first, then
-    /// reads the file back; the running session stays the same.
+    /// is added. Opening again writes what is pending first, then reads the file back and keeps any
+    /// request added meanwhile; the running session stays the same.
     public func open(directory: URL) {
         lock.withLock { if pendingWrites > 0 { scheduleWriteLocked() } }
         writeQueue.sync {}
@@ -145,7 +145,10 @@ public final class NetworkSessionHistory: @unchecked Sendable {
         let saved = (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(File.self, from: $0) }
         lock.withLock {
             fileURL = url
-            entries = saved?.requests ?? []
+            let loaded = saved?.requests ?? []
+            let loadedIDs = Set(loaded.map(\.id))
+            // Requests added while the file was being read are not in it yet.
+            entries = loaded + entries.filter { !loadedIDs.contains($0.id) }
             pruneLocked()
             scheduleWriteLocked()
         }
