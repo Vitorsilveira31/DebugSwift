@@ -204,6 +204,20 @@ struct NetworkSessionHistoryTests {
         #expect(rule.responseBody == "Ã©")
     }
 
+    @Test func aMaskedUTF16ResponseKeepsReadableTextInItsRule() throws {
+        let history = history()
+        let json = #"{"password":"secret","ok":true}"#
+        history.add(NetworkInspectorRequest(
+            id: "u16masked", url: "https://a.test/login", method: "POST", statusCode: "200", startedAtMilliseconds: 1_000_000,
+            durationMilliseconds: 1, requestHeaders: [:], responseHeaders: ["Content-Type": "application/json; charset=utf-16le"],
+            requestBody: Data(), responseBody: try #require(json.data(using: .utf16LittleEndian))
+        ), sanitizer: .default)
+        let rule = try #require(history.rewriteRules(sessionID: history.activeSessionID).first)
+        let object = try #require(JSONSerialization.jsonObject(with: Data(rule.responseBody.utf8)) as? [String: Any])
+        #expect(object["password"] as? String == NetworkSanitizer.redactedValue)
+        #expect(object["ok"] as? Bool == true)
+    }
+
     @Test func aMaskedURLOrAnUnnamedMethodBecomesNoRule() {
         let history = history()
         history.add(request("a"), sanitizer: .default)

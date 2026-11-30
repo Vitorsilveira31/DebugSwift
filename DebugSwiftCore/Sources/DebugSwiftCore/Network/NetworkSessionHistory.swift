@@ -261,7 +261,16 @@ public final class NetworkSessionHistory: @unchecked Sendable {
     ) -> Bool {
         // Masking parses the bodies: skip it while saving is off or for what is not kept.
         guard Self.isPersistable(request), isEnabled else { return false }
-        let clean = sanitizer.map { $0.sanitize(request) } ?? request
+        // The response is saved as UTF-8 text, read from the wire bytes in their charset, so masking
+        // (which writes UTF-8) and the Content-Type's charset can't disagree later. Bytes no charset
+        // reads stay as they are.
+        var source = request
+        var responseIsText = bodiesAreText
+        if !bodiesAreText, let text = Self.wireResponseText(request) {
+            source = request.replacingResponseBody(Data(text.utf8))
+            responseIsText = true
+        }
+        let clean = sanitizer.map { $0.sanitize(source, responseIsText: responseIsText) } ?? source
         return lock.withLock {
             guard enabled, !entries.contains(where: { $0.id == clean.id }) else { return false }
             // Kept in start order: requests can finish in another order than they started.
@@ -270,7 +279,7 @@ public final class NetworkSessionHistory: @unchecked Sendable {
                 request: clean,
                 requestBodyCut: requestBodyCut,
                 responseBodyCut: responseBodyCut,
-                bodiesAreText: bodiesAreText
+                bodiesAreText: responseIsText
             )
             let index = entries.lastIndex { $0.startedAtMilliseconds <= entry.startedAtMilliseconds }.map { $0 + 1 } ?? 0
             entries.insert(entry, at: index)
@@ -438,6 +447,15 @@ public final class NetworkSessionHistory: @unchecked Sendable {
 
     // MARK: - Private
 
+    /// The response's wire bytes read as text in their declared or detected charset; nil when empty
+    /// or unreadable.
+    static func wireResponseText(_ request: NetworkInspectorRequest) -> String? {
+        let bytes = request.responseBodyBase64.flatMap { Data(base64Encoded: $0) } ?? Data(request.responseBody.utf8)
+        guard !bytes.isEmpty else { return nil }
+        let contentType = request.responseHeaders.first { $0.key.caseInsensitiveCompare("Content-Type") == .orderedSame }?.value
+        return NetworkSanitizer.decodedText(of: bytes, contentType: contentType)
+    }
+
     /// The text a rule answers with: the decrypted body when there is one, else the response as text:
     /// as saved when the capture already decoded it, otherwise its wire bytes read in their declared or
     /// detected encoding. Nil when the response has bytes but no readable text.
@@ -542,7 +560,9 @@ public final class NetworkSessionHistory: @unchecked Sendable {
 
 public extension NetworkSanitizer {
     /// The request with its URL, headers and bodies masked, sizes and labels kept.
-    func sanitize(_ request: NetworkInspectorRequest) -> NetworkInspectorRequest {
+    /// - Parameter responseIsText: The response body is UTF-8 text already decoded, whatever charset
+    ///   its Content-Type names, so it is masked as text and not read again in that charset.
+    func sanitize(_ request: NetworkInspectorRequest, responseIsText: Bool = false) -> NetworkInspectorRequest {
         func contentType(_ headers: [String: String]) -> String? {
             headers.first { $0.key.caseInsensitiveCompare("Content-Type") == .orderedSame }?.value
         }
@@ -563,7 +583,9 @@ public extension NetworkSanitizer {
             requestHeaders: sanitize(headers: request.requestHeaders),
             responseHeaders: sanitize(headers: request.responseHeaders),
             requestBody: requestBody.isEmpty ? requestBody : sanitize(body: requestBody, contentType: contentType(request.requestHeaders)),
-            responseBody: responseBody.isEmpty ? responseBody : sanitize(body: responseBody, contentType: contentType(request.responseHeaders)),
+            responseBody: responseBody.isEmpty ? responseBody
+                : responseIsText ? Data(sanitize(text: String(decoding: responseBody, as: UTF8.self), contentType: contentType(request.responseHeaders)).utf8)
+                : sanitize(body: responseBody, contentType: contentType(request.responseHeaders)),
             decryptedResponseBody: decrypted.isEmpty ? Data() : Data(sanitize(unformattedText: decrypted).utf8),
             mimeType: request.mimeType,
             error: request.error,
@@ -571,6 +593,32 @@ public extension NetworkSanitizer {
             graphqlOperation: request.graphqlOperation,
             requestBytes: request.requestBytes,
             responseBytes: request.responseBytes
+        )
+    }
+}
+
+extension NetworkInspectorRequest {
+    /// The same request with another response body; sizes and labels kept.
+    func replacingResponseBody(_ body: Data) -> NetworkInspectorRequest {
+        NetworkInspectorRequest(
+            id: id,
+            url: url,
+            method: method,
+            statusCode: statusCode,
+            startedAtMilliseconds: timestampMilliseconds,
+            timestamp: timestamp,
+            durationMilliseconds: durationMilliseconds,
+            requestHeaders: requestHeaders,
+            responseHeaders: responseHeaders,
+            requestBody: requestBodyData,
+            responseBody: body,
+            decryptedResponseBody: Data(decryptedResponseBody.utf8),
+            mimeType: mimeType,
+            error: error,
+            source: source,
+            graphqlOperation: graphqlOperation,
+            requestBytes: requestBytes,
+            responseBytes: responseBytes
         )
     }
 }
