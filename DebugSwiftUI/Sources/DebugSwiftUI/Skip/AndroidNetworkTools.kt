@@ -188,9 +188,11 @@ fun AndroidDebugTools.shareNetworkSessionRequestLog(text: String): String {
 }
 
 fun AndroidDebugTools.replayNetworkSessionRequest(requestID: String): String {
-    val record = historyRecord(requestID) ?: return "This request is no longer available."
-    // DebugSwiftCore records whether it cut the body when it saved it.
-    if (historyCall("history.request", JSONObject().put("id", requestID)).optBoolean("requestBodyTruncated")) {
+    // One lookup gives the request and whether DebugSwiftCore saved only part of its body.
+    val reply = historyCall("history.request", JSONObject().put("id", requestID))
+    val row = reply.optJSONObject("record")?.takeIf { it.length() > 0 } ?: return "This request is no longer available."
+    val record = recordFromRow(row)
+    if (reply.optBoolean("requestBodyTruncated")) {
         return "This request can't be replayed: Session History kept only part of its body."
     }
     return replayNetworkRecord(record)
@@ -271,7 +273,8 @@ fun AndroidDebugTools.performNetworkInspectorAction(featureID: String, actionID:
             publishEvent("network", "Removed ${record.method} ${record.url}")
             "Request removed."
         }
-        "replay" -> replayNetworkRecord(record)
+        // A saved request may have only part of its body; that check lives in the history replay.
+        "replay" -> if (featureID == "network_history") replayNetworkSessionRequest(record.id) else replayNetworkRecord(record)
         else -> "Unknown network action: $actionID."
     }
 }

@@ -802,7 +802,16 @@ object AndroidDebugTools {
         // DebugSwiftCore keeps the list, as on iOS, and drops WebView rows past their limit first.
         storeCall("store.add", JSONObject().put("record", inspectorRecordJSON(record)))
         // Session History is DebugSwiftCore's too; it keeps HTTP requests that are not file downloads.
-        historyCall("history.add", JSONObject().put("record", inspectorRecordJSON(record)))
+        // It is told which bodies are partial: cut above, or read only in part by the capture.
+        val requestCut = masked.requestBody.length > 32_000 ||
+            (requestBytes > 0 && requestBody.toByteArray(Charsets.UTF_8).size < requestBytes)
+        val answer = masked.decryptedResponseBody.ifEmpty { null }
+        val responseCut = if (answer != null) answer.length > 64_000 else masked.responseBody.length > 64_000 ||
+            (responseBytes > 0 && responseBody.toByteArray(Charsets.UTF_8).size < responseBytes)
+        historyCall("history.add", JSONObject()
+            .put("record", inspectorRecordJSON(record))
+            .put("requestBodyCut", requestCut)
+            .put("responseBodyCut", responseCut))
         appendAgentEntry(
             kind = "network",
             location = "OkHttp/$source",

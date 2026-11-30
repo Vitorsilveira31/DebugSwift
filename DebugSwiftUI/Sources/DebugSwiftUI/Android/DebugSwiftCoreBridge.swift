@@ -41,7 +41,8 @@ import SkipFuse
 /// - `history.open`: `{directory, isEnabled?, retentionDays?, batchSize?}`; opens `NetworkSessionHistory`,
 ///   the Session History iOS keeps too, in that folder and applies the settings.
 /// - `history.configure`: `{isEnabled?, retentionDays?, batchSize?}`.
-/// - `history.add`: `{record}`, one record as for `network.rows`, already masked; answers `{added}`.
+/// - `history.add`: `{record, requestBodyCut?, responseBodyCut?}`, one record as for `network.rows`,
+///   already masked, and whether the capture kept only part of a body; answers `{added}`.
 /// - `history.sessions`: answers `{json}`, the Session History screen's `{"sessions": [...], "retentionDays": n}`.
 /// - `history.requests`: `{sessionID}`; answers `{json}`, that session's `{"requests": [...]}`.
 /// - `history.all`: answers `{json}`, every saved request as `{"requests": [...]}`.
@@ -94,7 +95,11 @@ enum DebugSwiftCoreBridge {
         case "store.configure": configureStore(input)
         case "history.open": openHistory(input)
         case "history.configure": configureHistory(input)
-        case "history.add": ["added": NetworkSessionHistory.shared.add(inspectorRequest(input["record"] as? [String: Any] ?? [:]))]
+        case "history.add": ["added": NetworkSessionHistory.shared.add(
+            inspectorRequest(input["record"] as? [String: Any] ?? [:]),
+            requestBodyCut: input["requestBodyCut"] as? Bool ?? false,
+            responseBodyCut: input["responseBodyCut"] as? Bool ?? false
+        )]
         case "history.sessions": ["json": NetworkSessionHistory.shared.sessionsJSON()]
         case "history.requests": ["json": NetworkSessionHistory.shared.requestsJSON(sessionID: input["sessionID"] as? String ?? "")]
         case "history.all": ["json": NetworkInspectorRequest.snapshotJSON(NetworkSessionHistory.shared.allRequests())]
@@ -142,8 +147,8 @@ enum DebugSwiftCoreBridge {
     }
 
     private static func historyRequest(_ id: String) -> [String: Any] {
-        let history = NetworkSessionHistory.shared
-        return ["record": encoded(history.request(id: id)), "requestBodyTruncated": history.isRequestBodyTruncated(id: id)]
+        guard let (request, truncated) = NetworkSessionHistory.shared.savedRequest(id: id) else { return ["record": [:]] }
+        return ["record": encoded(request), "requestBodyTruncated": truncated]
     }
 
     private static func clearHistory() -> [String: Any] {

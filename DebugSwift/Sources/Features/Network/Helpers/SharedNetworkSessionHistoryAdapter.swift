@@ -45,10 +45,10 @@ public extension DebugSwift.Network {
 
     /// Sends a saved request again. Saved requests are masked, so masked credentials are not resent.
     func replaySharedSessionRequest(id requestID: String) async -> String {
-        guard let request = NetworkSessionHistory.shared.request(id: requestID),
+        guard let (request, truncated) = NetworkSessionHistory.shared.savedRequest(id: requestID),
               let url = URL(string: request.url) else { return "This request is no longer available." }
         let body = request.requestBodyData
-        guard !NetworkSessionHistory.shared.isRequestBodyTruncated(id: requestID) else {
+        guard !truncated else {
             return "This request can't be replayed: Session History kept only part of its body."
         }
         var urlRequest = URLRequest(url: url)

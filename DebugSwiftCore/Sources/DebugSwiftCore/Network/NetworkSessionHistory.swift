@@ -58,7 +58,10 @@ public final class NetworkSessionHistory: @unchecked Sendable {
         /// is a cut copy, so it can't become a rule.
         let responseBodyTruncated: Bool
 
-        init(sessionID: String, request: NetworkInspectorRequest) {
+        /// - Parameters:
+        ///   - requestBodyCut, responseBodyCut: Whether the capture already kept only part of the body
+        ///     (Android cuts long bodies, and a capture can read only part of a stream).
+        init(sessionID: String, request: NetworkInspectorRequest, requestBodyCut: Bool = false, responseBodyCut: Bool = false) {
             func bytes(_ base64: String?, _ text: String) -> Data {
                 let data = base64.flatMap { Data(base64Encoded: $0) } ?? Data(text.utf8)
                 return NetworkSessionHistory.truncated(data)
@@ -75,13 +78,13 @@ public final class NetworkSessionHistory: @unchecked Sendable {
             responseHeaders = request.responseHeaders
             let fullRequestBody = request.requestBodyBase64.flatMap { Data(base64Encoded: $0) } ?? Data(request.requestBody.utf8)
             requestBody = NetworkSessionHistory.truncated(fullRequestBody)
-            requestBodyTruncated = requestBody.count < fullRequestBody.count
+            requestBodyTruncated = requestBodyCut || requestBody.count < fullRequestBody.count
             let fullResponse = request.responseBodyBase64.flatMap { Data(base64Encoded: $0) } ?? Data(request.responseBody.utf8)
             let fullDecrypted = request.decryptedResponseBodyBase64.flatMap { Data(base64Encoded: $0) }
                 ?? Data(request.decryptedResponseBody.utf8)
             responseBody = NetworkSessionHistory.truncated(fullResponse)
             let answer = fullDecrypted.isEmpty ? fullResponse : fullDecrypted
-            responseBodyTruncated = answer.count > NetworkSessionHistory.bodyLimit
+            responseBodyTruncated = responseBodyCut || answer.count > NetworkSessionHistory.bodyLimit
             decryptedResponseBody = bytes(request.decryptedResponseBodyBase64, request.decryptedResponseBody)
             mimeType = request.mimeType
             error = request.error
@@ -232,15 +235,24 @@ public final class NetworkSessionHistory: @unchecked Sendable {
 
     /// Saves a captured request in the running session, masked with `sanitizer` when one is given.
     /// Answers false when saving is off or the request is not kept.
+    /// - Parameters:
+    ///   - requestBodyCut: The capture kept only part of the request body, so it can't be replayed.
+    ///   - responseBodyCut: The capture kept only part of the response the Response Modifier would
+    ///     answer with (decrypted when there is one), so it can't become a rule.
     @discardableResult
-    public func add(_ request: NetworkInspectorRequest, sanitizer: NetworkSanitizer? = nil) -> Bool {
+    public func add(
+        _ request: NetworkInspectorRequest,
+        sanitizer: NetworkSanitizer? = nil,
+        requestBodyCut: Bool = false,
+        responseBodyCut: Bool = false
+    ) -> Bool {
         // Masking parses the bodies: skip it while saving is off or for what is not kept.
         guard Self.isPersistable(request), isEnabled else { return false }
         let clean = sanitizer.map { $0.sanitize(request) } ?? request
         return lock.withLock {
             guard enabled, !entries.contains(where: { $0.id == clean.id }) else { return false }
             // Kept in start order: requests can finish in another order than they started.
-            let entry = Entry(sessionID: session, request: clean)
+            let entry = Entry(sessionID: session, request: clean, requestBodyCut: requestBodyCut, responseBodyCut: responseBodyCut)
             let index = entries.lastIndex { $0.startedAtMilliseconds <= entry.startedAtMilliseconds }.map { $0 + 1 } ?? 0
             entries.insert(entry, at: index)
             capLocked()
@@ -423,10 +435,11 @@ public final class NetworkSessionHistory: @unchecked Sendable {
         writeQueue.sync {}
     }
 
-    /// Whether a saved request's body was cut to `bodyLimit` when it was saved, so replaying it
-    /// would send part of it. Recorded at save time: masking can change a body's length.
-    public func isRequestBodyTruncated(id: String) -> Bool {
-        lock.withLock { entries.first { $0.id == id }?.requestBodyTruncated ?? false }
+    /// A saved request and whether its body was kept only in part, so replaying it would send part
+    /// of it; nil when it is gone. One lookup, so the two can't disagree. Recorded at save time:
+    /// masking can change a body's length.
+    public func savedRequest(id: String) -> (request: NetworkInspectorRequest, requestBodyTruncated: Bool)? {
+        lock.withLock { entries.first { $0.id == id } }.map { ($0.request, $0.requestBodyTruncated) }
     }
 
     // MARK: - Private

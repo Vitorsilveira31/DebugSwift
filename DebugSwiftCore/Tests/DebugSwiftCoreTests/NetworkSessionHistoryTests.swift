@@ -217,6 +217,13 @@ struct NetworkSessionHistoryTests {
         #expect(rules.map(\.urlPattern) == ["https://a.test/small?token=secret"])
     }
 
+    @Test func aBodyTheCaptureCutCountsAsCut() {
+        let history = history()
+        history.add(request("cut"), requestBodyCut: true, responseBodyCut: true)
+        #expect(history.savedRequest(id: "cut")?.requestBodyTruncated == true)
+        #expect(history.rewriteRules(sessionID: history.activeSessionID).isEmpty)
+    }
+
     @Test func aMaskedURLWithTwoDifferentAnswersBecomesNoRule() {
         let history = history()
         func get(_ id: String, token: String, body: String) -> NetworkInspectorRequest {
@@ -247,8 +254,9 @@ struct NetworkSessionHistoryTests {
         let grows = "[" + Array(repeating: #"{"password":""}"#, count: 4_000).joined(separator: ",") + "]"
         history.add(post("grows", grows), sanitizer: .default)
         history.add(post("masked", #"{"password":"a-very-long-secret-value"}"#), sanitizer: .default)
-        #expect(history.isRequestBodyTruncated(id: "grows"))
-        #expect(!history.isRequestBodyTruncated(id: "masked"))
+        #expect(history.savedRequest(id: "grows")?.requestBodyTruncated == true)
+        #expect(history.savedRequest(id: "masked")?.requestBodyTruncated == false)
+        #expect(history.savedRequest(id: "gone") == nil)
     }
 
     @Test func opensWithTheConfiguredRetention() {
