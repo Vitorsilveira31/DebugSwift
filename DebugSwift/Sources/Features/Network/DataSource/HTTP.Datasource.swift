@@ -103,7 +103,7 @@ extension HttpModel {
             url: url?.absoluteString ?? "",
             method: method ?? "GET",
             statusCode: statusCode ?? "0",
-            startedAtMilliseconds: Self.milliseconds(from: startTime),
+            startedAtMilliseconds: startedAtMilliseconds,
             timestamp: startTime ?? "",
             durationMilliseconds: Int((duration * 1_000).rounded()),
             requestHeaders: Self.stringHeaders(requestHeaderFields),
@@ -121,11 +121,19 @@ extension HttpModel {
         (headers ?? [:]).mapValues { String(describing: $0) }
     }
 
-    private static func milliseconds(from value: String?) -> Int64 {
-        guard let value else { return 0 }
+    /// The start as milliseconds since 1970: `startDate` when capture set it, else `startTime` read
+    /// in the formats capture and Session History write, else now, the moment it was stored.
+    private var startedAtMilliseconds: Int64 {
+        let date = startDate ?? startTime.flatMap(Self.date(from:)) ?? Date()
+        return Int64((date.timeIntervalSince1970 * 1_000).rounded())
+    }
+
+    private static func date(from text: String) -> Date? {
         let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
-        return Int64((formatter.date(from: value)?.timeIntervalSince1970 ?? 0) * 1_000)
+        if let date = formatter.date(from: text) { return date }
+        return try? Date(text, strategy: Date.FormatStyle())
     }
 }
 

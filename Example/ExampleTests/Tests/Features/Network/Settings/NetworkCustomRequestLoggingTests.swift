@@ -55,6 +55,8 @@ final class NetworkCustomRequestLoggingTests: XCTestCase {
         XCTAssertEqual(request.requestBody, "{\"id\":1}")
         XCTAssertEqual(request.responseBody, "{\"name\":\"Test\"}")
         XCTAssertGreaterThan(request.durationMilliseconds, 0)
+        XCTAssertEqual(Double(request.timestampMilliseconds), start.timeIntervalSince1970 * 1_000, accuracy: 1)
+        XCTAssertEqual(request.harCapture.startedDateTime.timeIntervalSince1970, start.timeIntervalSince1970, accuracy: 0.001)
         XCTAssertTrue(request.isSuccess)
     }
 
