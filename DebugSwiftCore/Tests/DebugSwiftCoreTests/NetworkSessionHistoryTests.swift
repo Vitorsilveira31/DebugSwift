@@ -292,8 +292,14 @@ struct NetworkSessionHistoryTests {
         history.add(request("gone", at: 1_000_001))
         history.flush()
         #expect(history.remove(id: "gone"))
-        try await Task.sleep(nanoseconds: 300_000_000)
-        let file = try String(contentsOf: folder.appendingPathComponent(NetworkSessionHistory.fileName), encoding: .utf8)
+        // Poll for up to 5 seconds: well under the 60-second interval a throttled delete would wait.
+        let url = folder.appendingPathComponent(NetworkSessionHistory.fileName)
+        var file = ""
+        for _ in 0 ..< 100 {
+            file = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+            if !file.contains("gone") { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
         #expect(!file.contains("gone"))
         #expect(file.contains("kept"))
     }
