@@ -21,6 +21,9 @@ public final class NetworkCaptureStore: @unchecked Sendable {
 
     private let lock = NSLock()
     private var requests: [NetworkInspectorRequest] = []
+    /// The stored ids and the WebView count, kept with `requests` so adding needn't walk the list.
+    private var ids = Set<String>()
+    private var webViewCount = 0
     private var storedCapacity: Int
     private var storedWebViewCapacity: Int
 
@@ -48,15 +51,16 @@ public final class NetworkCaptureStore: @unchecked Sendable {
     @discardableResult
     public func add(_ request: NetworkInspectorRequest) -> Bool {
         lock.withLock {
-            guard !requests.contains(where: { $0.id == request.id }) else { return false }
+            guard ids.insert(request.id).inserted else { return false }
             requests.append(request)
+            if request.source == Self.webViewSource { webViewCount += 1 }
             trim()
             return true
         }
     }
 
     public func contains(id: String) -> Bool {
-        lock.withLock { requests.contains { $0.id == id } }
+        lock.withLock { ids.contains(id) }
     }
 
     /// Every stored request, oldest first.
@@ -74,15 +78,23 @@ public final class NetworkCaptureStore: @unchecked Sendable {
     }
 
     public func count(source: String? = nil) -> Int {
-        lock.withLock { source.map { source in requests.count { $0.source == source } } ?? requests.count }
+        lock.withLock {
+            switch source {
+            case nil: requests.count
+            case Self.webViewSource?: webViewCount
+            case let source?: requests.count { $0.source == source }
+            }
+        }
     }
 
     /// Removes one request. Answers the removed request, nil when it was not stored.
     @discardableResult
     public func remove(id: String) -> NetworkInspectorRequest? {
         lock.withLock {
-            guard let index = requests.firstIndex(where: { $0.id == id }) else { return nil }
-            return requests.remove(at: index)
+            guard ids.contains(id), let index = requests.firstIndex(where: { $0.id == id }) else { return nil }
+            let removed = requests.remove(at: index)
+            forget(removed)
+            return removed
         }
     }
 
@@ -91,13 +103,21 @@ public final class NetworkCaptureStore: @unchecked Sendable {
     public func clear(featureID: String) -> Int {
         lock.withLock {
             let before = requests.count
-            requests.removeAll { Self.belongs($0, to: featureID) }
+            requests.removeAll { request in
+                guard Self.belongs(request, to: featureID) else { return false }
+                forget(request)
+                return true
+            }
             return before - requests.count
         }
     }
 
     public func removeAll() {
-        lock.withLock { requests.removeAll() }
+        lock.withLock {
+            requests.removeAll()
+            ids.removeAll()
+            webViewCount = 0
+        }
     }
 
     /// The inspector's `{"requests": [...]}` for a feature, oldest first.
@@ -130,20 +150,31 @@ public final class NetworkCaptureStore: @unchecked Sendable {
     /// Drops WebView requests past their limit, then, past `capacity`, the oldest WebView request
     /// while there is one and the oldest request after that, so a WebView request never pushes out an
     /// HTTP one. Call with the lock held.
+    /// Only walks the list when something has to go, so adding under the limits is constant time.
     private func trim() {
-        let webViewCount = requests.count { $0.source == Self.webViewSource }
         let webViewExcess = max(webViewCount - storedWebViewCapacity, 0)
         var totalExcess = max(requests.count - webViewExcess - storedCapacity, 0)
         var webViewToDrop = min(webViewExcess + totalExcess, webViewCount)
         totalExcess -= webViewToDrop - webViewExcess
-        requests.removeAll { request in
-            guard webViewToDrop > 0, request.source == Self.webViewSource else { return false }
-            webViewToDrop -= 1
-            return true
+        if webViewToDrop > 0 {
+            requests.removeAll { request in
+                guard webViewToDrop > 0, request.source == Self.webViewSource else { return false }
+                webViewToDrop -= 1
+                forget(request)
+                return true
+            }
         }
         if totalExcess > 0 {
-            requests.removeFirst(min(totalExcess, requests.count))
+            let dropped = min(totalExcess, requests.count)
+            requests[..<dropped].forEach(forget)
+            requests.removeFirst(dropped)
         }
+    }
+
+    /// Takes a removed request out of the id set and the WebView count. Lock held.
+    private func forget(_ request: NetworkInspectorRequest) {
+        ids.remove(request.id)
+        if request.source == Self.webViewSource { webViewCount -= 1 }
     }
 }
 
