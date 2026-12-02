@@ -64,7 +64,9 @@ enum DebugSwiftArea: String, CaseIterable, Identifiable, Hashable {
             let availableIDs = Set(DebugSwift.availableNetworkFeatureIDs())
             return features.filter { availableIDs.contains($0.id) }
             #else
-            return features
+            // Session History is listed only while its beta feature is on, as it is on iOS.
+            let sessionHistoryOn = DebugSwift.enabledBetaFeatures.contains(.networkSessionPersistence)
+            return features.filter { $0.id != "network_history" || sessionHistoryOn }
             #endif
         case .performance:
             let features: [DebugSwiftTool] = [
