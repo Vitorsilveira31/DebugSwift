@@ -7,6 +7,9 @@ struct DebugMeasurementView: View {
     @State var first: DebugViewRow? = nil
     @State var second: DebugViewRow? = nil
     @State var failure = ""
+    #if os(iOS)
+    @State var overlayOn = false
+    #endif
 
     var rows: [DebugViewRow] {
         guard let tree else { return [] }
@@ -31,6 +34,19 @@ struct DebugMeasurementView: View {
                 }
                 Button("Refresh") { load() }
             }
+            #if os(iOS)
+            // Drawn over the host window by the platform, so it stays native: tap any element in the
+            // app to measure it against the next one.
+            Section("On the app window") {
+                Toggle("Measure by tapping in the app", isOn: Binding(
+                    get: { overlayOn },
+                    set: { value in
+                        overlayOn = value
+                        DebugSwiftRuntime.setInterfaceSetting(featureID: "measurement", enabled: value)
+                    }
+                ))
+            }
+            #endif
             Section {
                 TextField("Filter by text, id or type", text: $filter)
             }
@@ -53,7 +69,12 @@ struct DebugMeasurementView: View {
             }
         }
         .navigationTitle("Measurement Tool")
-        .onAppear { load() }
+        .onAppear {
+            #if os(iOS)
+            overlayOn = DebugSwiftRuntime.interfaceSettingIsEnabled(featureID: "measurement")
+            #endif
+            load()
+        }
     }
 
     func choose(_ row: DebugViewRow) {

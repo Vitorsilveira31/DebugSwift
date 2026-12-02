@@ -1593,7 +1593,6 @@ object AndroidDebugTools {
                 .put("slowFrames", slowFrameCount)
                 .toString()
             "interface.compose.clear" -> { composeRenderCount = 0L; ok() }
-            "interface.viewDebugger3D" -> ok(DebugSwiftViewDebugger3D.show())
 
             // App
             "app.snapshot" -> writeAgentSnapshot().toString()
