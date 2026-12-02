@@ -5,6 +5,7 @@
 //  Created by Matheus Gois on 11/06/24.
 //
 
+import DebugSwiftCore
 import UIKit
 import CoreData
 #if canImport(SwiftData)
@@ -142,6 +143,13 @@ extension DebugSwift {
         /// Get current request count
         public func getCurrentRequestCount(endpoint: String? = nil) -> Int {
             NetworkThresholdTracker.shared.getCurrentRequestCount(endpoint: endpoint)
+        }
+
+        /// The Request Threshold screen's text, formatted by DebugSwiftCore as it is on Android. Touching
+        /// the tracker first loads the saved settings into Core.
+        public func sharedThresholdSnapshotText() -> String {
+            _ = NetworkThresholdTracker.shared
+            return RequestThresholdTracker.shared.snapshotText()
         }
 
         /// Read the threshold settings and activity shown by the debugger.

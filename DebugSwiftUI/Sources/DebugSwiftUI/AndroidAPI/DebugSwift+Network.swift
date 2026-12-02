@@ -244,6 +244,11 @@ extension DebugSwift {
             DebugSwiftHost.int(DebugSwiftHost.object("network.threshold.count", ["endpoint": endpoint ?? ""])["count"]) ?? 0
         }
 
+        /// The Request Threshold screen's text, formatted by DebugSwiftCore.
+        public func sharedThresholdSnapshotText() -> String {
+            RequestThresholdTracker.shared.snapshotText()
+        }
+
         public func getThresholdSnapshot() -> DebugSwiftThresholdSnapshot {
             let state = DebugSwiftHost.object("network.threshold.get")
             let endpoints = (state["endpointLimits"] as? [[String: Any]] ?? []).map {
