@@ -107,6 +107,7 @@ enum APIParityCheck {
         resources.addAppGroup("b")
         resources.removeAppGroup("b")
         let _: [(identifier: String, url: URL)] = resources.getAccessibleAppGroups()
+        resources.registerRealm(named: "Parity") { "" }
 
         // Performance
         DebugSwift.Performance.Chart.setTimeWindow(seconds: 60)

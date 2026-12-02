@@ -675,6 +675,14 @@ extension DebugSwift {
         public func registerPreferences(named name: String) {
             DebugSwiftHost.call("resources.registerPreferences", ["name": name])
         }
+
+        /// Lists a Realm database in the Realm Browser. DebugSwift does not link RealmSwift, so the host
+        /// describes what to show: `snapshot` returns the schema or rows as text, read each time the
+        /// browser opens. Registering a name again replaces its snapshot. Realm files in the app's folders
+        /// are listed without registration, but their contents are browsed only once the host registers them.
+        public func registerRealm(named name: String, snapshot: @escaping () -> String) {
+            RealmSnapshotRegistry.shared.register(name: name, snapshot: snapshot)
+        }
     }
 }
 #endif
