@@ -101,7 +101,7 @@ struct NetworkSessionHistoryTests {
 
     @Test func writesABatchThatDidNotFillAfterAShortDelay() async throws {
         let folder = directory()
-        let first = NetworkSessionHistory(now: { Date(timeIntervalSince1970: 1_000) }, partialBatchDelay: 0.05)
+        let first = NetworkSessionHistory(now: { Date(timeIntervalSince1970: 1_000) }, partialBatchDelay: 0.05, minimumWriteInterval: 0)
         first.configure(isEnabled: true, batchSize: 10)
         first.open(directory: folder)
         first.add(request("lonely"))
