@@ -266,23 +266,24 @@ final class HttpDatasourceEncryptionTests: XCTestCase {
         firstModel.requestId = "request-0"
         XCTAssertTrue(httpDataSource.addHttpRequest(firstModel))
 
-        for index in 1..<10_000 {
+        let capacity = NetworkCaptureStore.defaultCapacity
+        for index in 1..<capacity {
             let model = makeHttpModel(url: "https://api.example.com/v1/orders/\(index)")
             model.requestId = "request-\(index)"
             XCTAssertTrue(httpDataSource.addHttpRequest(model))
         }
 
-        let nextModel = makeHttpModel(url: "https://api.example.com/v1/orders/10000")
-        nextModel.requestId = "request-10000"
+        let nextModel = makeHttpModel(url: "https://api.example.com/v1/orders/\(capacity)")
+        nextModel.requestId = "request-\(capacity)"
 
         // When
         let result = httpDataSource.addHttpRequest(nextModel)
 
         // Then
         XCTAssertTrue(result)
-        XCTAssertEqual(httpDataSource.store.count(), 10_000)
+        XCTAssertEqual(httpDataSource.store.count(), capacity)
         XCTAssertFalse(httpDataSource.store.contains(id: "request-0"))
-        XCTAssertEqual(httpDataSource.store.all().last?.id, "request-10000")
+        XCTAssertEqual(httpDataSource.store.all().last?.id, "request-\(capacity)")
     }
     
     private func makeHttpModel(url: String) -> HttpModel {

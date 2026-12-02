@@ -340,8 +340,8 @@ object AndroidDebugTools {
         networkHistoryRetentionMs = applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getLong(HISTORY_RETENTION_KEY, NETWORK_HISTORY_RETENTION_MS)
         openNetworkHistory(applicationContext, (networkHistoryRetentionMs / DAY_MS).toInt().coerceAtLeast(1))
-        // The live request list is DebugSwiftCore's; Android keeps fewer rows than iOS to bound memory.
-        storeCall("store.configure", JSONObject().put("capacity", MAX_RECORDS).put("webViewCapacity", webViewMaxStoredRequests))
+        // The live request list is DebugSwiftCore's and keeps its default capacity, as on iOS.
+        storeCall("store.configure", JSONObject().put("webViewCapacity", webViewMaxStoredRequests))
         loadCrashHistory(applicationContext)
         registerLifecycleCallbacks(applicationContext)
         seedForegroundActivity()
