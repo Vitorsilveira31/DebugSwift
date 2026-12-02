@@ -333,7 +333,7 @@ final class AgentDebugLog: @unchecked Sendable {
     @MainActor
     @discardableResult
     func writeSnapshot() throws -> URL {
-        flush()
+        // The snapshot names the log file but doesn't read it, so it doesn't wait for queued lines.
         let logPath = currentLogPath()
         let info = Bundle.main.infoDictionary ?? [:]
         let sanitizer = DebugSwift.Network.shared.sanitizer
