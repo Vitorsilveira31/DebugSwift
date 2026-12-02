@@ -283,6 +283,21 @@ struct NetworkSessionHistoryTests {
         #expect(history.savedRequest(id: "gone") == nil)
     }
 
+    @Test func aDeletionReachesTheFileWithoutWaitingForTheWriteInterval() async throws {
+        let folder = directory()
+        let history = NetworkSessionHistory(now: { Date(timeIntervalSince1970: 1_000) }, minimumWriteInterval: 60)
+        history.configure(isEnabled: true, batchSize: 1)
+        history.open(directory: folder)
+        history.add(request("kept", at: 1_000_000))
+        history.add(request("gone", at: 1_000_001))
+        history.flush()
+        #expect(history.remove(id: "gone"))
+        try await Task.sleep(nanoseconds: 300_000_000)
+        let file = try String(contentsOf: folder.appendingPathComponent(NetworkSessionHistory.fileName), encoding: .utf8)
+        #expect(!file.contains("gone"))
+        #expect(file.contains("kept"))
+    }
+
     @Test func opensWithTheConfiguredRetention() {
         let now = 30 * Self.day
         let folder = directory()

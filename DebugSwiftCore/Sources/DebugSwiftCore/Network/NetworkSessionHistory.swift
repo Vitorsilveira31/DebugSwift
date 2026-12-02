@@ -416,7 +416,7 @@ public final class NetworkSessionHistory: @unchecked Sendable {
             guard ids.contains(id), let index = entries.firstIndex(where: { $0.id == id }) else { return recordsDeletions }
             entries.remove(at: index)
             ids.remove(id)
-            scheduleWriteLocked()
+            scheduleWriteLocked(immediately: true)
             return true
         }
     }
@@ -434,7 +434,7 @@ public final class NetworkSessionHistory: @unchecked Sendable {
             }
             if id == session { session = UUID().uuidString }
             guard entries.count != before || recordsDeletions else { return false }
-            scheduleWriteLocked()
+            scheduleWriteLocked(immediately: true)
             return true
         }
     }
@@ -446,7 +446,7 @@ public final class NetworkSessionHistory: @unchecked Sendable {
             entries.removeAll()
             ids.removeAll()
             session = UUID().uuidString
-            scheduleWriteLocked()
+            scheduleWriteLocked(immediately: true)
         }
     }
 
@@ -544,11 +544,16 @@ public final class NetworkSessionHistory: @unchecked Sendable {
     /// One writer runs at a time and writes the latest entries when it runs, so a burst of captures
     /// queues one write, not a snapshot each. A failed write leaves the requests pending, so the
     /// next capture, `flush` or `open` tries again.
-    private func scheduleWriteLocked() {
+    /// - Parameter immediately: Write without waiting for the interval, as a deletion does, so what
+    ///   the person deleted leaves the file at once.
+    private func scheduleWriteLocked(immediately: Bool = false) {
         // Before `open` there is no file yet; the requests stay pending and `open` writes them.
         guard fileURL != nil else { return }
         pendingWrites = 0
         generation += 1
+        if immediately {
+            writeQueue.async { [weak self] in self?.writeIfBehind() }
+        }
         guard !writerActive else { return }
         writerActive = true
         let wait = max(0, lastWrite + minimumWriteInterval - ProcessInfo.processInfo.systemUptime)
@@ -558,6 +563,14 @@ public final class NetworkSessionHistory: @unchecked Sendable {
     /// Runs on `writeQueue`: writes the latest entries, then, if captures changed them meanwhile,
     /// comes back after `minimumWriteInterval`. A failed write leaves the requests pending.
     private func drainWrites() {
+        // A flush or open may have written since this drain was scheduled: keep the interval from then.
+        let remaining = lock.withLock {
+            max(0, lastWrite + minimumWriteInterval - ProcessInfo.processInfo.systemUptime)
+        }
+        guard remaining == 0 else {
+            writeQueue.asyncAfter(deadline: .now() + remaining) { [weak self] in self?.drainWrites() }
+            return
+        }
         let saved = writeIfBehind()
         lock.withLock {
             guard saved else {
