@@ -54,7 +54,8 @@ import SkipFuse
 /// - `history.rules`: `{sessionID}`; answers `{rules}`, the Response Modifier rules that session becomes.
 /// - `threshold.update`: any of `{isEnabled, limit, timeWindow, shouldBlockRequests, alertEmoji,
 ///   alertMessage, endpointLimits: {name: {limit, timeWindow}}, setEndpoint: {endpoint, limit,
-///   timeWindow}, removeEndpoint}`; changes `RequestThresholdTracker`, the tracker iOS uses too, and
+///   timeWindow}, removeEndpoint, restartCount}`; changes `RequestThresholdTracker`, the tracker iOS uses
+///   too (`restartCount` also forgets the counted requests), and
 ///   answers `{settings}` in the same shape, for Android to save.
 /// - `threshold.settings`: answers `{settings}`.
 /// - `threshold.track`: `{url}`; counts the request and answers `{breach}` when it passed a limit.
@@ -200,7 +201,7 @@ enum DebugSwiftCoreBridge {
 
     private static func updateThreshold(_ input: [String: Any]) -> [String: Any] {
         func number(_ key: String) -> Double? { (input[key] as? NSNumber)?.doubleValue }
-        RequestThresholdTracker.shared.update { settings in
+        RequestThresholdTracker.shared.update(restartCount: input["restartCount"] as? Bool ?? false) { settings in
             if let value = input["isEnabled"] as? Bool { settings.isEnabled = value }
             if let value = number("limit") { settings.limit = Int(value) }
             if let value = number("timeWindow") { settings.timeWindow = value }

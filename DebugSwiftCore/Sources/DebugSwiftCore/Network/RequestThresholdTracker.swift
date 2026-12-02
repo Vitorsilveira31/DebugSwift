@@ -75,8 +75,11 @@ public final class RequestThresholdTracker: @unchecked Sendable {
 
     /// Changes the settings under one lock. Limits stay at least 1 and windows at least 1 second;
     /// turning tracking on or off starts the count again (breaches stay).
-    public func update(_ change: (inout Settings) -> Void) {
+    /// - Parameter restartCount: Also forget the counted requests, as turning tracking on does on
+    ///   Android even when it was on already.
+    public func update(restartCount: Bool = false, _ change: (inout Settings) -> Void) {
         lock.withLock {
+            if restartCount { requests.removeAll() }
             let wasEnabled = stored.isEnabled
             change(&stored)
             stored.limit = max(1, stored.limit)
@@ -95,8 +98,11 @@ public final class RequestThresholdTracker: @unchecked Sendable {
         guard let components = URLComponents(string: url) else { return "unknown" }
         // Split the encoded path first, then decode each segment, as iOS's `pathComponents` and
         // Android's `pathSegments` did: an encoded `/` (`%2F`) stays inside its segment.
-        let path = components.percentEncodedPath.split(separator: "/").filter { !$0.isEmpty }.prefix(2)
+        let path = components.percentEncodedPath.split(separator: "/")
             .map { $0.removingPercentEncoding ?? String($0) }
+            // A segment that decodes to blank (`%20`) is skipped, as Android's `pathSegments` reading did.
+            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            .prefix(2)
         if !path.isEmpty { return path.joined(separator: "/") }
         return components.host ?? "unknown"
     }
@@ -116,22 +122,22 @@ public final class RequestThresholdTracker: @unchecked Sendable {
     public func admit(url: String) -> (blocked: Bool, breach: Breach?) {
         lock.withLock {
             guard stored.isEnabled else { return (false, nil) }
+            let date = now()
             let (limit, window, endpoint) = rule(for: Self.endpoint(for: url))
-            let blocked = stored.shouldBlockRequests && count(endpoint: endpoint, window: window, at: now()) >= limit
-            return (blocked, trackLocked(url: url))
+            let blocked = stored.shouldBlockRequests && count(endpoint: endpoint, window: window, at: date) >= limit
+            return (blocked, trackLocked(url: url, at: date))
         }
     }
 
     /// Counts a request. Answers the breach when it takes its limit past the threshold.
     @discardableResult
     public func track(url: String) -> Breach? {
-        lock.withLock { trackLocked(url: url) }
+        lock.withLock { trackLocked(url: url, at: now()) }
     }
 
     /// `track` with the lock held.
-    private func trackLocked(url: String) -> Breach? {
+    private func trackLocked(url: String, at date: Date) -> Breach? {
         guard stored.isEnabled else { return nil }
-        let date = now()
         let endpoint = Self.endpoint(for: url)
         requests.append(Request(date: date, endpoint: endpoint))
         let keep = ([stored.timeWindow, Self.minimumHistory] + stored.endpointLimits.values.map(\.timeWindow)).max() ?? Self.minimumHistory
@@ -184,41 +190,55 @@ public final class RequestThresholdTracker: @unchecked Sendable {
     /// The Request Threshold screen's text: a `threshold|enabled|limit|window|blocking|count|breaches`
     /// line, then the endpoint limits and the five newest breaches.
     public func snapshotText() -> String {
-        let settings = settings
-        let count = currentCount()
-        let breaches = breaches()
+        let (settings, count, breaches) = report()
         let endpoints = settings.endpointLimits.sorted { $0.key < $1.key }
-            .map { "\($0.key) — \($0.value.limit) per \(Int($0.value.timeWindow))s" }
+            .map { "\($0.key) — \($0.value.limit) per \(Self.seconds($0.value.timeWindow))s" }
             .joined(separator: "\n")
         let recent = breaches.suffix(5).reversed()
             .map { "\(Self.timeFormatter.string(from: $0.timestamp)) · \($0.message)" }
             .joined(separator: "\n")
-        return "threshold|\(settings.isEnabled)|\(settings.limit)|\(Int(settings.timeWindow))|\(settings.shouldBlockRequests)|\(count)|\(breaches.count)\n"
+        // The screen reads whole seconds on this line.
+        let window = Int(exactly: settings.timeWindow.rounded()) ?? 60
+        return "threshold|\(settings.isEnabled)|\(settings.limit)|\(window)|\(settings.shouldBlockRequests)|\(count)|\(breaches.count)\n"
             + "ENDPOINT LIMITS\n\(endpoints.isEmpty ? "No endpoint limits configured." : endpoints)\n\n"
             + "RECENT BREACHES\n\(recent.isEmpty ? "No threshold breaches." : recent)"
     }
 
     /// The text Export Logs shares.
     public func logs() -> String {
-        let settings = settings
+        let (settings, count, breaches) = report()
         var text = "=== Network Request Threshold Logs ===\n\n"
         text += "Configuration:\n"
-        text += "- Global Threshold: \(settings.limit) requests per \(Int(settings.timeWindow))s\n"
+        text += "- Global Threshold: \(settings.limit) requests per \(Self.seconds(settings.timeWindow))s\n"
         text += "- Tracking Enabled: \(settings.isEnabled)\n"
         text += "- Request Blocking: \(settings.shouldBlockRequests)\n\n"
         text += "Endpoint Thresholds:\n"
         for (endpoint, limit) in settings.endpointLimits.sorted(by: { $0.key < $1.key }) {
-            text += "- \(endpoint): \(limit.limit) per \(Int(limit.timeWindow))s\n"
+            text += "- \(endpoint): \(limit.limit) per \(Self.seconds(limit.timeWindow))s\n"
         }
-        text += "\nCurrent Request Count: \(currentCount())\n\n"
+        text += "\nCurrent Request Count: \(count)\n\n"
         text += "Breach History:\n"
-        for breach in breaches().suffix(10) {
+        for breach in breaches.suffix(10) {
             text += "- \(Self.timeFormatter.string(from: breach.timestamp)): \(breach.message)\n"
         }
         return text
     }
 
     // MARK: - Private
+
+    /// Settings, the current count and the breaches read together, so a report can't mix states.
+    private func report() -> (settings: Settings, count: Int, breaches: [Breach]) {
+        lock.withLock {
+            let count = stored.isEnabled ? count(endpoint: nil, window: stored.timeWindow, at: now()) : 0
+            return (stored, count, breachList)
+        }
+    }
+
+    /// A window as written: whole seconds without a fraction, otherwise as the number is.
+    static func seconds(_ value: TimeInterval) -> String {
+        if let whole = Int(exactly: value) { return String(whole) }
+        return String(value)
+    }
 
     private static let timeFormatter: DateFormatter = {
         let formatter = DateFormatter()

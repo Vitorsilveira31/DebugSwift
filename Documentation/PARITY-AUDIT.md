@@ -147,9 +147,9 @@ stores (the iOS SwiftData store, which held requests unmasked, and Android's
 `.networkSessionPersistence` beta feature on iOS and on by default on Android, as before.
 
 Request thresholds are DebugSwiftCore's `RequestThresholdTracker` on both platforms: the global and
-per-endpoint limits, their windows, the endpoint name (the URL's first two path components, else its
-host), the breaches (the newest 1,000), blocking, the Request Threshold screen's text and the exported
-log. Each platform keeps saving the settings where it did (UserDefaults on iOS, SharedPreferences on
+per-endpoint limits, their windows, the endpoint name (the URL's first two non-blank path components,
+else its host), the breaches (the newest 1,000), blocking and the exported log. Android shows Core's
+Request Threshold screen text; the iOS panel formats the same tracker's snapshot itself. Each platform keeps saving the settings where it did (UserDefaults on iOS, SharedPreferences on
 Android). With blocking on, a request past its limit is answered with a 403 and not sent, now on iOS
 as well as Android; iOS had the setting but never blocked.
 

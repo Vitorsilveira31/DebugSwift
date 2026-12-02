@@ -27,6 +27,7 @@ struct RequestThresholdTrackerTests {
         // An encoded slash stays in its segment, as both platforms read it before.
         #expect(RequestThresholdTracker.endpoint(for: "https://a.test/v1/a%2Fb/42") == "v1/a/b")
         #expect(RequestThresholdTracker.endpoint(for: "https://a.test/caf%C3%A9/x") == "café/x")
+        #expect(RequestThresholdTracker.endpoint(for: "https://a.test/v1/%20/login") == "v1/login")
     }
 
     @Test func countsNothingWhileOff() {
@@ -103,6 +104,25 @@ struct RequestThresholdTrackerTests {
         #expect(tracker.settings.limit == 1)
         #expect(tracker.settings.timeWindow == 1)
         #expect(tracker.settings.endpointLimits == ["a/b": .init(limit: 1, timeWindow: 1)])
+    }
+
+    @Test func restartingTheCountKeepsTheBreaches() {
+        let clock = Clock()
+        let tracker = tracker(clock) { $0.limit = 1 }
+        tracker.track(url: "https://a.test/a")
+        tracker.track(url: "https://a.test/a")
+        tracker.update(restartCount: true) { $0.isEnabled = true }
+        #expect(tracker.currentCount() == 0)
+        #expect(tracker.breaches().count == 1)
+    }
+
+    @Test func logsWriteFractionalWindows() {
+        let tracker = RequestThresholdTracker()
+        tracker.update { $0.timeWindow = 1.5; $0.endpointLimits = ["a/b": .init(limit: 2, timeWindow: 2.5)] }
+        let logs = tracker.logs()
+        #expect(logs.contains("requests per 1.5s"))
+        #expect(logs.contains("- a/b: 2 per 2.5s"))
+        #expect(RequestThresholdTracker.seconds(60) == "60")
     }
 
     @Test func snapshotTextIsWhatTheScreenReads() {

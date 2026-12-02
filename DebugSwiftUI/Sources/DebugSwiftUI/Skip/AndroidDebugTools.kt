@@ -837,8 +837,8 @@ object AndroidDebugTools {
 
     @JvmStatic
     fun setRequestTracking(enabled: Boolean) {
-        // DebugSwiftCore starts the count again when tracking turns on or off, as Android always has.
-        updateThreshold(JSONObject().put("isEnabled", enabled))
+        // Setting tracking always starts the count again, even when it was on already; breaches stay.
+        updateThreshold(JSONObject().put("isEnabled", enabled).put("restartCount", true))
     }
 
     @JvmStatic
@@ -865,7 +865,9 @@ object AndroidDebugTools {
 
     @JvmStatic
     fun clearThresholdHistory(): String {
-        thresholdCall("threshold.clear")
+        if (!thresholdCall("threshold.clear").optBoolean("cleared")) {
+            return "The request threshold history could not be cleared."
+        }
         publishEvent("network", "Request threshold history cleared")
         return "Request threshold history cleared."
     }
@@ -1462,9 +1464,11 @@ object AndroidDebugTools {
                     .toString()
             }
             "network.threshold.set" -> {
-                val current = thresholdSettings()
-                setRequestThreshold(args.optInt("limit", current.optInt("limit", 1000)),
-                    args.optDouble("timeWindow", current.optDouble("timeWindow", 60.0)).toInt().coerceAtLeast(1))
+                // Only the fields the caller gave, so a concurrent change to the other one stays.
+                val changes = JSONObject()
+                if (args.has("limit")) changes.put("limit", args.optInt("limit"))
+                if (args.has("timeWindow")) changes.put("timeWindow", args.optDouble("timeWindow").coerceAtLeast(1.0))
+                updateThreshold(changes)
                 ok()
             }
             "network.threshold.tracking" -> { setRequestTracking(args.optBoolean("enabled")); ok() }

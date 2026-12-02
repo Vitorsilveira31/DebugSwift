@@ -131,7 +131,8 @@ public final class CustomHTTPProtocol: URLProtocol, @unchecked Sendable {
         
         // Request threshold: with blocking on, a request past its limit is answered with a 403 and
         // not sent, as on Android. Decided and counted in one step; the request is counted either way.
-        if let url = request.url {
+        // A URL the host's ignoredURLs/onlyURLs leave out is neither counted nor blocked, as on Android.
+        if let url = request.url, HttpDatasource.shared.passesURLFilters(url) {
             if NetworkThresholdTracker.shared.admitRequest(url: url) {
                 injectHTTPError(
                     statusCode: 403,
@@ -316,12 +317,12 @@ public final class CustomHTTPProtocol: URLProtocol, @unchecked Sendable {
                 requestData: nil,
                 responseData: errorBody,
                 statusCode: "\(statusCode)",
-                mineType: "application/json",
+                mineType: contentType,
                 startTime: capturedStartTime,
                 endTime: Date(),
                 error: nil,
                 requestHeaderFields: requestHeaderFields,
-                responseHeaderFields: ["Content-Type": "application/json"],
+                responseHeaderFields: ["Content-Type": contentType],
                 requestId: requestId,
                 cachePolicy: cachePolicy
             )

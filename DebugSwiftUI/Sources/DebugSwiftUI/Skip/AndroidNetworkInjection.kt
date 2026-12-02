@@ -367,7 +367,7 @@ internal fun AndroidDebugTools.recordThresholdRequest(url: String) {
 }
 
 /** Hands the settings saved by this or an earlier version to DebugSwiftCore. */
-internal fun AndroidDebugTools.loadThresholdSettings(context: Context) {
+internal fun AndroidDebugTools.loadThresholdSettings(context: Context) = synchronized(thresholdSaveLock) {
     val prefs = context.getSharedPreferences(THRESHOLD_STATE_PREFS, Context.MODE_PRIVATE)
     val endpointLimits = JSONObject()
     val endpoints = runCatching { JSONArray(prefs.getString("endpoint_limits", "[]")) }.getOrNull()
