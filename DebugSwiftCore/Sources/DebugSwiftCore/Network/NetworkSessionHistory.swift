@@ -451,7 +451,8 @@ public final class NetworkSessionHistory: @unchecked Sendable {
         }
     }
 
-    /// Waits until every scheduled write has reached the file.
+    /// Writes what is pending and waits for the file to hold it. Captures that keep arriving during
+    /// five writes in a row are written by the scheduled writer instead.
     public func flush() {
         lock.withLock { if pendingWrites > 0 { scheduleWriteLocked() } }
         writeQueue.sync { writeUntilCurrent() }
@@ -588,7 +589,9 @@ public final class NetworkSessionHistory: @unchecked Sendable {
     }
 
     /// Runs on `writeQueue`: writes until the file has the latest entries, so a change made during a
-    /// write is on disk too when `flush` or `open` returns. Stops at a failed write.
+    /// write is on disk too when `flush` or `open` returns. Stops at a failed write, and after five
+    /// passes: captures that keep arriving during every write are left to the scheduled writer, so
+    /// `flush` can't loop for as long as traffic continues.
     private func writeUntilCurrent() {
         for _ in 0 ..< 5 {
             let behind = lock.withLock {
