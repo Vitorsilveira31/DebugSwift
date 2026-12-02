@@ -110,6 +110,7 @@ final class SharedPanelApp {
             AgentDebugLog.shared.clear()
             return "Agent debug log cleared."
         case ("agent_debug_log", "export"):
+            AgentDebugLog.shared.flush()
             let url = AgentDebugLog.shared.currentLogPath()
             guard FileManager.default.fileExists(atPath: url.path) else { return "The agent debug log is empty." }
             FileSharingManager.share(url)
@@ -335,6 +336,8 @@ final class SharedPanelApp {
 
     private func agentLogState() -> [String: Any] {
         let log = AgentDebugLog.shared
+        // The file shows every line recorded so far: queued lines are written first.
+        log.flush()
         let url = log.currentLogPath()
         let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
         let lines = Self.tail(of: url).suffix(100)

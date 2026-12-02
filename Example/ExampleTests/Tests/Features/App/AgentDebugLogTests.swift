@@ -11,6 +11,12 @@ import XCTest
 
 final class AgentDebugLogTests: XCTestCase {
 
+    /// The log file's text once the queued lines are written.
+    private func logText(_ url: URL) throws -> String {
+        AgentDebugLog.shared.flush()
+        return try String(contentsOf: url, encoding: .utf8)
+    }
+
     // MARK: - Helpers
 
     /// Sets `AGENT_DEBUG_LOG_PATH` to a temp file, returning the URL.
@@ -72,7 +78,7 @@ final class AgentDebugLogTests: XCTestCase {
         )
 
         // Then
-        let raw = try String(contentsOf: url, encoding: .utf8)
+        let raw = try logText(url)
         let lines = raw.split(separator: "\n", omittingEmptySubsequences: true)
         XCTAssertEqual(lines.count, 1, "expected exactly one NDJSON line")
 
@@ -105,7 +111,7 @@ final class AgentDebugLogTests: XCTestCase {
         }
 
         // Then
-        let raw = try String(contentsOf: url, encoding: .utf8)
+        let raw = try logText(url)
         let lines = raw.split(separator: "\n", omittingEmptySubsequences: true)
         XCTAssertEqual(lines.count, 5)
         // Every line must be valid JSON.
@@ -126,7 +132,7 @@ final class AgentDebugLogTests: XCTestCase {
         )
 
         // Then
-        let raw = try String(contentsOf: url, encoding: .utf8)
+        let raw = try logText(url)
         let json = try XCTUnwrap(JSONSerialization.jsonObject(
             with: Data(raw.utf8)
         ) as? [String: Any])
@@ -145,7 +151,7 @@ final class AgentDebugLogTests: XCTestCase {
 
         // Then
         XCTAssertTrue(AgentDebugLog.shared.enabled)
-        let raw = try String(contentsOf: url, encoding: .utf8)
+        let raw = try logText(url)
         XCTAssertTrue(raw.contains("agent debug log capture started"))
     }
 
@@ -159,7 +165,7 @@ final class AgentDebugLogTests: XCTestCase {
         AgentDebugLog.shared.enable()
 
         // Then — only one "capture started" entry is written
-        let raw = try String(contentsOf: url, encoding: .utf8)
+        let raw = try logText(url)
         let startCount = raw.components(separatedBy: "capture started").count - 1
         XCTAssertEqual(startCount, 1)
         XCTAssertTrue(AgentDebugLog.shared.enabled)
@@ -174,7 +180,7 @@ final class AgentDebugLogTests: XCTestCase {
 
         // Sanity: direct record works at this path
         AgentDebugLog.shared.record(kind: .event, location: "sanity", message: "SANITY-OK")
-        let sanityRaw = try String(contentsOf: url, encoding: .utf8)
+        let sanityRaw = try logText(url)
         XCTAssertTrue(sanityRaw.contains("SANITY-OK"), "direct record must write to env path. sanity=\n\(sanityRaw)")
 
         // Force a clean enable so we always subscribe a fresh listener.
@@ -189,6 +195,7 @@ final class AgentDebugLogTests: XCTestCase {
         ))
 
         // Then — the event shows up in the NDJSON file
+        AgentDebugLog.shared.flush()
         let data = try Data(contentsOf: url)
         // JSONSerialization escapes forward slashes as \/, so search for
         // a substring without slashes.
@@ -212,7 +219,7 @@ final class AgentDebugLogTests: XCTestCase {
         ))
 
         // Then — the event is NOT in the NDJSON file
-        let raw = try String(contentsOf: url, encoding: .utf8)
+        let raw = try logText(url)
         XCTAssertFalse(raw.contains("should-not-appear"))
     }
 
@@ -222,6 +229,7 @@ final class AgentDebugLogTests: XCTestCase {
         // Given
         let url = withHostLogPath()
         AgentDebugLog.shared.record(kind: .event, location: "x", message: "y")
+        AgentDebugLog.shared.flush()
         XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
 
         // When

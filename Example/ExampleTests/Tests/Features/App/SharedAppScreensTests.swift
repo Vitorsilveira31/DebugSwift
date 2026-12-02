@@ -110,6 +110,8 @@ struct SharedAppScreensTests {
 
     @Test("The agent log state lists the newest lines of a large log")
     func agentLogTail() throws {
+        // Lines queued before this test writes the file would otherwise land after it.
+        AgentDebugLog.shared.flush()
         let url = AgentDebugLog.shared.currentLogPath()
         let original = try? Data(contentsOf: url)
         defer {
@@ -126,6 +128,8 @@ struct SharedAppScreensTests {
 
     @Test("A tail window that starts on a line boundary keeps its first line")
     func agentLogTailBoundary() throws {
+        // Lines queued before this test writes the file would otherwise land after it.
+        AgentDebugLog.shared.flush()
         let url = AgentDebugLog.shared.currentLogPath()
         let original = try? Data(contentsOf: url)
         defer {
@@ -145,6 +149,8 @@ struct SharedAppScreensTests {
 
     @Test("A log tail that starts inside a character still lists its whole lines")
     func agentLogTailUnicode() throws {
+        // Lines queued before this test writes the file would otherwise land after it.
+        AgentDebugLog.shared.flush()
         let url = AgentDebugLog.shared.currentLogPath()
         let original = try? Data(contentsOf: url)
         defer {
