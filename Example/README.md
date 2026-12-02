@@ -77,6 +77,7 @@ Android has no process-wide hook like iOS's `URLProtocol`, so each networking st
 | Ktor with the OkHttp engine | Same as OkHttp | Yes | `engine { addInterceptor(DebugSwiftOkHttpInterceptor()) }` |
 | OkHttp WebSockets | Connection, frames in both directions | No | Wrap the listener in `DebugSwiftWebSocketListener(url, listener)` |
 | Swift `URLSession` (Foundation on Android) | Method, URL, status, timing, headers, bodies | Yes | Nothing for `URLSession.shared`; `DebugSwiftRuntime.configure(configuration)` for a session the app creates |
+| Swift `URLSessionWebSocketTask` (Foundation on Android) | Connection, text and binary frames in both directions, close code and reason, errors | No | Create the task with `DebugSwift.WebSocket.Connection(url:)` (or wrap one with `Connection(task)`) and call `resume`, `send`, `receive`, `cancel` on it; iOS captures every socket by itself, and the same code there just forwards |
 | WebView | URL and host of each load only; WebViewClient exposes no status, timing or bodies | No | `DebugSwiftWebViewClient` on each WebView |
 | `HttpURLConnection`, Volley, Cronet, Ktor CIO or Android engines | Not captured | No | Record each exchange yourself with `AndroidDebugTools.recordNetwork(...)`, or move the client to OkHttp |
 
