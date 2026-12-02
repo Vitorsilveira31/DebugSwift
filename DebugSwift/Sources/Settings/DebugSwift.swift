@@ -230,7 +230,7 @@ public extension DebugSwift {
     static func availableResourceFeatureIDs() -> [String] {
         [
             "files", "preferences", "keychain", "persistent_data", "core_data", "swift_data",
-            "http_cookies", "database", "security_audit"
+            "http_cookies", "database", "realm", "security_audit"
         ]
     }
 

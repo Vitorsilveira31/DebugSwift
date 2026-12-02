@@ -50,7 +50,7 @@ object DebugSwiftAppAPI {
                 "app.push.token" -> JSONObject().put("token", AndroidDebugTools.pushTokenValue())
                 "app.agentlog.state" -> JSONObject(AndroidDebugTools.agentLogStateJSON())
                 "app.agentlog.snapshot" -> AndroidDebugTools.writeAgentSnapshot()
-                "app.realm" -> realm()
+                "app.realm" -> realm(context)
                 "app.libraries" -> libraries(context)
                 "app.crashes" -> crashes(context)
                 "app.logcat" -> logcat(args.optString("filter"), args.optString("level"))
@@ -82,12 +82,22 @@ object DebugSwiftAppAPI {
 
     // MARK: Realm
 
-    private fun realm(): JSONObject {
+    /** Host-registered Realm databases, plus the `.realm` files in the app's files directory. */
+    private fun realm(context: Context): JSONObject {
         val providers = JSONArray()
         DebugSwiftRealmRegistry.entries().forEach { (name, snapshot) ->
             providers.put(JSONObject().put("name", name).put("snapshot", snapshot))
         }
-        return JSONObject().put("providers", providers)
+        val files = JSONArray()
+        runCatching {
+            context.filesDir.walkTopDown()
+                .filter { it.isFile && it.extension.equals("realm", ignoreCase = true) }
+                .sortedWith(compareBy<java.io.File>({ it.name }, { it.absolutePath }))
+                .forEach { file ->
+                    files.put(JSONObject().put("name", file.name).put("path", file.absolutePath).put("size", file.length()))
+                }
+        }
+        return JSONObject().put("providers", providers).put("files", files)
     }
 
     // MARK: Libraries

@@ -4,6 +4,7 @@
 //
 
 import CoreLocation
+import DebugSwiftCore
 import MachO
 import ObjectiveC
 import OSLog
@@ -32,6 +33,8 @@ final class SharedPanelApp {
         switch operation {
         case "app.crashes":
             return crashes()
+        case "app.realm":
+            return realm()
         case "app.logcat.clear":
             logClearedAt = Date()
             return ["message": "Log cleared."]
@@ -666,6 +669,20 @@ final class SharedPanelApp {
             values[parts[0]] = parts[1]
         }
         return values
+    }
+
+    // MARK: - Realm
+
+    /// Realm files in the app's Documents and Application Support folders. The databases the host
+    /// registered are added by the shared screen, which reads `RealmSnapshotRegistry` on both platforms.
+    private func realm() -> [String: Any] {
+        let fileManager = FileManager.default
+        let folders = [FileManager.SearchPathDirectory.documentDirectory, .applicationSupportDirectory]
+            .flatMap { fileManager.urls(for: $0, in: .userDomainMask) }
+        let files = RealmFileFinder.find(in: folders, fileManager: fileManager).map { file -> [String: Any] in
+            ["name": file.name, "path": file.path, "size": file.size]
+        }
+        return ["providers": [[String: Any]](), "files": files]
     }
 
     // MARK: - Sharing
