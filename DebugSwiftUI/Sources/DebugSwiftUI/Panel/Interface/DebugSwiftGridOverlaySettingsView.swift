@@ -109,7 +109,6 @@ struct DebugSwiftInterfaceSettingView: View {
         case "view_borders": "Colorized view borders"
         case "animations": "Slow animations"
         case "dark_mode": "Dark Mode"
-        case "measurement": "UI measurements"
         default: "Interface setting"
         }
     }

@@ -37,8 +37,11 @@ struct DebugSwiftFeatureDestination: View {
             DebugSwiftNetworkSessionHistoryView()
         } else if DebugPerformanceDestination.featureIDs.contains(feature.id) {
             DebugPerformanceDestination(featureID: feature.id)
-        } else if ["touches", "view_borders", "animations", "dark_mode", "measurement"].contains(feature.id) {
+        } else if ["touches", "view_borders", "animations", "dark_mode"].contains(feature.id) {
             DebugSwiftInterfaceSettingView(featureID: feature.id)
+        } else if feature.id == "measurement" {
+            // The same screen as Android; the on-window overlay is switched inside it.
+            DebugMeasurementView()
         } else if feature.id == "view_hierarchy" {
             DebugViewHierarchyView()
         } else if feature.id == "render_tracking" {
