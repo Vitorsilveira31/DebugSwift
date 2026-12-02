@@ -340,10 +340,15 @@ internal fun AndroidDebugTools.jsonIntArray(array: JSONArray?): List<Int> = if (
 internal fun AndroidDebugTools.thresholdCall(operation: String, arguments: JSONObject = JSONObject()): JSONObject =
     storeCall(operation, arguments)
 
-/** Changes DebugSwiftCore's threshold settings and saves what it answers. */
+/** Changes DebugSwiftCore's threshold settings and saves what it answers, as one step, so a slower
+ * caller can't save older settings over newer ones. */
 internal fun AndroidDebugTools.updateThreshold(changes: JSONObject) {
-    thresholdCall("threshold.update", changes).optJSONObject("settings")?.let { persistThresholdSettings(it) }
+    synchronized(thresholdSaveLock) {
+        thresholdCall("threshold.update", changes).optJSONObject("settings")?.let { persistThresholdSettings(it) }
+    }
 }
+
+private val thresholdSaveLock = Any()
 
 /** DebugSwiftCore's threshold settings: `isEnabled`, `limit`, `timeWindow`, `endpointLimits` and the rest. */
 internal fun AndroidDebugTools.thresholdSettings(): JSONObject =

@@ -46,6 +46,8 @@ public final class NetworkThresholdTracker: @unchecked Sendable {
 
     private let core: RequestThresholdTracker
     private let userDefaults = UserDefaults.standard
+    /// Holds a change and its save together, so a slower caller can't save older settings last.
+    private let saveLock = NSLock()
 
     private init(core: RequestThresholdTracker = .shared) {
         self.core = core
@@ -148,8 +150,10 @@ public final class NetworkThresholdTracker: @unchecked Sendable {
     // MARK: - Private
 
     private func change(_ edit: (inout RequestThresholdTracker.Settings) -> Void) {
-        core.update(edit)
-        saveSettings(core.settings)
+        saveLock.withLock {
+            core.update(edit)
+            saveSettings(core.settings)
+        }
     }
 
     private func triggerAlert(_ breach: RequestThresholdTracker.Breach) {
