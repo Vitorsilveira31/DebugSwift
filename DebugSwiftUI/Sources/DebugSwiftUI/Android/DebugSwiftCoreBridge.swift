@@ -52,6 +52,16 @@ import SkipFuse
 /// - `history.clear`: deletes every saved session. `history.har`: answers `{json}`, a HAR of every saved
 ///   request, or "" when there is none.
 /// - `history.rules`: `{sessionID}`; answers `{rules}`, the Response Modifier rules that session becomes.
+/// - `threshold.update`: any of `{isEnabled, limit, timeWindow, shouldBlockRequests, alertEmoji,
+///   alertMessage, endpointLimits: {name: {limit, timeWindow}}, setEndpoint: {endpoint, limit,
+///   timeWindow}, removeEndpoint}`; changes `RequestThresholdTracker`, the tracker iOS uses too, and
+///   answers `{settings}` in the same shape, for Android to save.
+/// - `threshold.settings`: answers `{settings}`.
+/// - `threshold.track`: `{url}`; counts the request and answers `{breach}` when it passed a limit.
+/// - `threshold.shouldBlock`: `{url}`; answers `{blocked}`. Ask before `threshold.track`.
+/// - `threshold.count`: `{endpoint?}`; answers `{count}`. `threshold.breaches`: answers `{breaches}`.
+/// - `threshold.clear`: forgets the counted requests and breaches. `threshold.snapshot` and
+///   `threshold.logs`: answer `{text}`, the Request Threshold screen's text and the exported log.
 enum DebugSwiftCoreBridge {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var sanitizer = NetworkSanitizer.default
@@ -93,6 +103,15 @@ enum DebugSwiftCoreBridge {
         case "store.clear": ["count": NetworkCaptureStore.shared.clear(featureID: input["featureID"] as? String ?? "http")]
         case "store.har": ["json": NetworkCaptureStore.shared.harJSON(featureID: input["featureID"] as? String ?? "http") ?? ""]
         case "store.configure": configureStore(input)
+        case "threshold.update": ["settings": updateThreshold(input)]
+        case "threshold.settings": ["settings": thresholdSettings()]
+        case "threshold.track": RequestThresholdTracker.shared.track(url: input["url"] as? String ?? "").map { ["breach": breach($0)] } ?? [:]
+        case "threshold.shouldBlock": ["blocked": RequestThresholdTracker.shared.shouldBlock(url: input["url"] as? String ?? "")]
+        case "threshold.count": ["count": RequestThresholdTracker.shared.currentCount(endpoint: (input["endpoint"] as? String).flatMap { $0.isEmpty ? nil : $0 })]
+        case "threshold.breaches": ["breaches": RequestThresholdTracker.shared.breaches().map(breach)]
+        case "threshold.clear": clearThresholds()
+        case "threshold.snapshot": ["text": RequestThresholdTracker.shared.snapshotText()]
+        case "threshold.logs": ["text": RequestThresholdTracker.shared.logs()]
         case "history.open": openHistory(input)
         case "history.configure": configureHistory(input)
         case "history.add": ["added": NetworkSessionHistory.shared.add(
@@ -177,6 +196,59 @@ enum DebugSwiftCoreBridge {
                 "matchType": rule.matchType.rawValue
             ]
         }
+    }
+
+    private static func updateThreshold(_ input: [String: Any]) -> [String: Any] {
+        func number(_ key: String) -> Double? { (input[key] as? NSNumber)?.doubleValue }
+        RequestThresholdTracker.shared.update { settings in
+            if let value = input["isEnabled"] as? Bool { settings.isEnabled = value }
+            if let value = number("limit") { settings.limit = Int(value) }
+            if let value = number("timeWindow") { settings.timeWindow = value }
+            if let value = input["shouldBlockRequests"] as? Bool { settings.shouldBlockRequests = value }
+            if let value = input["alertEmoji"] as? String { settings.alertEmoji = value }
+            if let value = input["alertMessage"] as? String { settings.alertMessage = value }
+            if let limits = input["endpointLimits"] as? [String: [String: Any]] {
+                settings.endpointLimits = limits.compactMapValues { limit in
+                    guard let count = (limit["limit"] as? NSNumber)?.intValue, count > 0 else { return nil }
+                    return .init(limit: count, timeWindow: (limit["timeWindow"] as? NSNumber)?.doubleValue ?? 60)
+                }
+            }
+            if let endpoint = input["setEndpoint"] as? [String: Any],
+               let name = endpoint["endpoint"] as? String, !name.isEmpty,
+               let count = (endpoint["limit"] as? NSNumber)?.intValue, count > 0 {
+                settings.endpointLimits[name] = .init(limit: count, timeWindow: (endpoint["timeWindow"] as? NSNumber)?.doubleValue ?? 60)
+            }
+            if let name = input["removeEndpoint"] as? String { settings.endpointLimits.removeValue(forKey: name) }
+        }
+        return thresholdSettings()
+    }
+
+    private static func thresholdSettings() -> [String: Any] {
+        let settings = RequestThresholdTracker.shared.settings
+        return [
+            "isEnabled": settings.isEnabled,
+            "limit": settings.limit,
+            "timeWindow": settings.timeWindow,
+            "shouldBlockRequests": settings.shouldBlockRequests,
+            "alertEmoji": settings.alertEmoji,
+            "alertMessage": settings.alertMessage,
+            "endpointLimits": settings.endpointLimits.mapValues { ["limit": $0.limit, "timeWindow": $0.timeWindow] }
+        ]
+    }
+
+    private static func breach(_ breach: RequestThresholdTracker.Breach) -> [String: Any] {
+        [
+            "timestamp": Int64(breach.timestamp.timeIntervalSince1970 * 1_000),
+            "requestCount": breach.requestCount,
+            "threshold": breach.threshold,
+            "endpoint": breach.endpoint.map { $0 as Any } ?? NSNull(),
+            "message": breach.message
+        ]
+    }
+
+    private static func clearThresholds() -> [String: Any] {
+        RequestThresholdTracker.shared.clearHistory()
+        return ["cleared": true]
     }
 
     private static func configureStore(_ input: [String: Any]) -> [String: Any] {

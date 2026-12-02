@@ -172,27 +172,7 @@ object AndroidDebugTools {
     @Volatile internal var pushHistoryPage = 1
     @Volatile internal var androidNotificationsEnabled = true
     @Volatile internal var androidNotificationSettingsLoaded = false
-    @Volatile internal var thresholdTrackingEnabled = false
-    internal var thresholdLimit = 1000
-    internal var thresholdWindowMs = 60_000L
-    internal var thresholdStartMs = 0L
-    internal var thresholdCount = 0
-    @Volatile internal var thresholdBlockRequests = false
-    @Volatile internal var thresholdAlertEmoji = "⚠️"
-    @Volatile internal var thresholdAlertMessage = "Request limit exceeded!"
-    internal data class EndpointThresholdLimit(val limit: Int, val windowMs: Long)
-    internal data class EndpointThresholdCount(val timestamps: java.util.ArrayDeque<Long> = java.util.ArrayDeque())
-    internal data class ThresholdBreachRecord(
-        val timestampMs: Long,
-        val requestCount: Int,
-        val limit: Int,
-        val endpoint: String,
-        val message: String
-    )
-    internal val endpointThresholdLimits = ConcurrentHashMap<String, EndpointThresholdLimit>()
-    internal val endpointThresholdCounts = ConcurrentHashMap<String, EndpointThresholdCount>()
-    internal val thresholdRequestTimes = java.util.ArrayDeque<Long>()
-    internal val thresholdBreaches = CopyOnWriteArrayList<ThresholdBreachRecord>()
+    // Request threshold state lives in DebugSwiftCore's RequestThresholdTracker (`threshold.*`).
     @Volatile internal var networkFilter = ""
     @Volatile internal var networkInjectionEnabled = true
     @Volatile internal var requestDelayMs = 0L
@@ -857,93 +837,45 @@ object AndroidDebugTools {
 
     @JvmStatic
     fun setRequestTracking(enabled: Boolean) {
-        synchronized(this) {
-            thresholdTrackingEnabled = enabled
-            thresholdStartMs = SystemClock.elapsedRealtime()
-            thresholdCount = 0
-            endpointThresholdCounts.clear()
-            thresholdRequestTimes.clear()
-        }
-        persistThresholdSettings()
+        // DebugSwiftCore starts the count again when tracking turns on or off, as Android always has.
+        updateThreshold(JSONObject().put("isEnabled", enabled))
     }
 
     @JvmStatic
     fun setThresholdBlocking(enabled: Boolean) {
-        thresholdBlockRequests = enabled
-        persistThresholdSettings()
+        updateThreshold(JSONObject().put("shouldBlockRequests", enabled))
     }
 
     @JvmStatic
     fun setThresholdAlert(emoji: String, message: String) {
-        thresholdAlertEmoji = emoji
-        thresholdAlertMessage = message
-        persistThresholdSettings()
+        updateThreshold(JSONObject().put("alertEmoji", emoji).put("alertMessage", message))
     }
 
     @JvmStatic
     fun setEndpointRequestThreshold(endpoint: String, limit: Int, windowSeconds: Int) {
         if (endpoint.isBlank() || limit <= 0 || windowSeconds <= 0) return
-        endpointThresholdLimits[endpoint] = EndpointThresholdLimit(limit, windowSeconds * 1000L)
-        persistThresholdSettings()
+        updateThreshold(JSONObject().put("setEndpoint", JSONObject()
+            .put("endpoint", endpoint).put("limit", limit).put("timeWindow", windowSeconds)))
     }
 
     @JvmStatic
     fun removeEndpointRequestThreshold(endpoint: String) {
-        endpointThresholdLimits.remove(endpoint)
-        endpointThresholdCounts.remove(endpoint)
-        persistThresholdSettings()
+        updateThreshold(JSONObject().put("removeEndpoint", endpoint))
     }
 
     @JvmStatic
     fun clearThresholdHistory(): String {
-        synchronized(this) {
-            thresholdStartMs = SystemClock.elapsedRealtime()
-            thresholdCount = 0
-            endpointThresholdCounts.clear()
-            thresholdRequestTimes.clear()
-        }
-        thresholdBreaches.clear()
+        thresholdCall("threshold.clear")
         publishEvent("network", "Request threshold history cleared")
         return "Request threshold history cleared."
     }
 
     @JvmStatic
-    fun getCurrentRequestCount(endpoint: String? = null): Int = synchronized(this) {
-        val now = SystemClock.elapsedRealtime()
-        val window = endpoint?.let { endpointThresholdLimits[it]?.windowMs } ?: thresholdWindowMs
-        if (endpoint == null) {
-            thresholdRequestTimes.count { now - it <= window }
-        } else {
-            endpointThresholdCounts[endpoint]?.timestamps?.count { now - it <= window } ?: 0
-        }
-    }
+    fun getCurrentRequestCount(endpoint: String? = null): Int =
+        thresholdCall("threshold.count", JSONObject().put("endpoint", endpoint ?: "")).optInt("count")
 
     @JvmStatic
-    fun getThresholdLogs(): String {
-        val config = synchronized(this) {
-            val now = SystemClock.elapsedRealtime()
-            thresholdCount = thresholdRequestTimes.count { now - it <= thresholdWindowMs }
-            listOf(thresholdLimit, thresholdWindowMs / 1000L, thresholdTrackingEnabled, thresholdBlockRequests, thresholdCount)
-        }
-        val endpoints = endpointThresholdLimits.entries.sortedBy { it.key }.joinToString("\n") { (endpoint, value) ->
-            "- $endpoint: ${value.limit} per ${value.windowMs / 1000L}s"
-        }
-        val breaches = thresholdBreaches.takeLast(10).joinToString("\n") { breach ->
-            "- ${Date(breach.timestampMs)}: ${breach.message}"
-        }
-        return buildString {
-            append("=== Network Request Threshold Logs ===\n\n")
-            append("Configuration:\n")
-            append("- Global Threshold: ${config[0]} requests per ${config[1]}s\n")
-            append("- Tracking Enabled: ${config[2]}\n")
-            append("- Request Blocking: ${config[3]}\n\n")
-            append("Endpoint Thresholds:\n")
-            if (endpoints.isNotEmpty()) append(endpoints).append('\n')
-            append("\nCurrent Request Count: ${config[4]}\n\n")
-            append("Breach History:\n")
-            if (breaches.isNotEmpty()) append(breaches).append('\n')
-        }
-    }
+    fun getThresholdLogs(): String = thresholdCall("threshold.logs").optString("text")
 
     /** The last event recorded, by its down time, event time and action. */
     internal var lastTouch: Triple<Long, Long, Int>? = null
@@ -1511,33 +1443,28 @@ object AndroidDebugTools {
                 ok()
             }
             "network.threshold.get" -> {
-                val now = SystemClock.elapsedRealtime()
+                val settings = thresholdSettings()
                 val endpoints = JSONArray()
-                endpointThresholdLimits.entries.sortedBy { it.key }.forEach { (endpoint, config) ->
-                    endpoints.put(JSONObject().put("endpoint", endpoint).put("limit", config.limit).put("timeWindow", config.windowMs / 1000.0))
+                val limits = settings.optJSONObject("endpointLimits") ?: JSONObject()
+                limits.keys().asSequence().sorted().forEach { name ->
+                    val limit = limits.optJSONObject(name) ?: return@forEach
+                    endpoints.put(JSONObject().put("endpoint", name).put("limit", limit.optInt("limit"))
+                        .put("timeWindow", limit.optDouble("timeWindow", 60.0)))
                 }
-                val breaches = JSONArray()
-                thresholdBreaches.toList().forEach { breach ->
-                    breaches.put(JSONObject()
-                        .put("timestamp", breach.timestampMs)
-                        .put("requestCount", breach.requestCount)
-                        .put("threshold", breach.limit)
-                        .put("endpoint", breach.endpoint.ifBlank { null } ?: JSONObject.NULL)
-                        .put("message", breach.message))
-                }
-                val count = synchronized(this) { thresholdRequestTimes.count { now - it <= thresholdWindowMs } }
                 JSONObject()
-                    .put("isEnabled", thresholdTrackingEnabled)
-                    .put("limit", thresholdLimit)
-                    .put("timeWindow", thresholdWindowMs / 1000.0)
-                    .put("shouldBlockRequests", thresholdBlockRequests)
-                    .put("currentRequestCount", count)
+                    .put("isEnabled", settings.optBoolean("isEnabled"))
+                    .put("limit", settings.optInt("limit", 1000))
+                    .put("timeWindow", settings.optDouble("timeWindow", 60.0))
+                    .put("shouldBlockRequests", settings.optBoolean("shouldBlockRequests"))
+                    .put("currentRequestCount", getCurrentRequestCount())
                     .put("endpointLimits", endpoints)
-                    .put("breaches", breaches)
+                    .put("breaches", thresholdCall("threshold.breaches").optJSONArray("breaches") ?: JSONArray())
                     .toString()
             }
             "network.threshold.set" -> {
-                setRequestThreshold(args.optInt("limit", thresholdLimit), args.optDouble("timeWindow", thresholdWindowMs / 1000.0).toInt().coerceAtLeast(1))
+                val current = thresholdSettings()
+                setRequestThreshold(args.optInt("limit", current.optInt("limit", 1000)),
+                    args.optDouble("timeWindow", current.optDouble("timeWindow", 60.0)).toInt().coerceAtLeast(1))
                 ok()
             }
             "network.threshold.tracking" -> { setRequestTracking(args.optBoolean("enabled")); ok() }

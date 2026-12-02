@@ -129,9 +129,21 @@ public final class CustomHTTPProtocol: URLProtocol, @unchecked Sendable {
 
         URLProtocol.setProperty(true, forKey: CustomHTTPProtocol.requestProperty, in: newRequest)
         
-        // Track request for threshold monitoring
+        // Request threshold: with blocking on, a request past its limit is answered with a 403 and
+        // not sent, as on Android. Asked before counting, then the request is counted either way.
         if let url = request.url {
-            NetworkThresholdTracker.shared.trackRequest(url: url)
+            let tracker = NetworkThresholdTracker.shared
+            let blocked = tracker.shouldBlockRequest(url: url)
+            tracker.trackRequest(url: url)
+            if blocked {
+                injectHTTPError(
+                    statusCode: 403,
+                    for: request,
+                    body: Data("Blocked by DebugSwift network rules.".utf8),
+                    contentType: "text/plain"
+                )
+                return
+            }
         }
 
         if let cache = URLCache.customHttp.validCache(for: request) {
@@ -252,7 +264,14 @@ public final class CustomHTTPProtocol: URLProtocol, @unchecked Sendable {
         return selectionBox.get()
     }
     
-    private func injectHTTPError(statusCode: Int, for request: URLRequest) {
+    /// Answers the request with `statusCode` without sending it: the injected-error JSON body, or
+    /// `body` when one is given.
+    private func injectHTTPError(
+        statusCode: Int,
+        for request: URLRequest,
+        body: Data? = nil,
+        contentType: String = "application/json"
+    ) {
         guard let url = request.url else { return }
         
         // Create a mock HTTP response with error status code
@@ -260,11 +279,11 @@ public final class CustomHTTPProtocol: URLProtocol, @unchecked Sendable {
             url: url,
             statusCode: statusCode,
             httpVersion: "HTTP/1.1",
-            headerFields: ["Content-Type": "application/json"]
+            headerFields: ["Content-Type": contentType]
         )
         
         // Create error response body
-        let errorBody = """
+        let errorBody = body ?? """
         {
             "error": "Injected HTTP Error",
             "statusCode": \(statusCode),
