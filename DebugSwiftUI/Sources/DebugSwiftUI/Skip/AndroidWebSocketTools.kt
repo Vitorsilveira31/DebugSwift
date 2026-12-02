@@ -26,6 +26,14 @@ fun AndroidDebugTools.webSocketOpened(webSocket: WebSocket, url: String, respons
     recordWebSocketEvent(connection, "connected", connection.statusDetail)
 }
 
+/** A socket whose handshake has started: it is listed as Connecting until its first frame. */
+fun AndroidDebugTools.webSocketConnecting(webSocket: WebSocket, url: String) {
+    if (!webSocketMonitoringEnabled || webSocket in clearedWebSockets) return
+    val connection = findOrCreateWebSocketConnection(webSocket, url)
+    connection.lastActivityAtMs = System.currentTimeMillis()
+    recordWebSocketEvent(connection, "connecting", "")
+}
+
 fun AndroidDebugTools.recordWebSocketFrame(
     webSocket: WebSocket,
     url: String,
