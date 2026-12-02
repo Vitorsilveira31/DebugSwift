@@ -108,35 +108,49 @@ public final class RequestThresholdTracker: @unchecked Sendable {
         }
     }
 
+    /// Decides whether to block a request and counts it, under one lock, so requests starting at
+    /// the same time can't all see room under the limit. The request is counted either way.
+    public func admit(url: String) -> (blocked: Bool, breach: Breach?) {
+        lock.withLock {
+            guard stored.isEnabled else { return (false, nil) }
+            let (limit, window, endpoint) = rule(for: Self.endpoint(for: url))
+            let blocked = stored.shouldBlockRequests && count(endpoint: endpoint, window: window, at: now()) >= limit
+            return (blocked, trackLocked(url: url))
+        }
+    }
+
     /// Counts a request. Answers the breach when it takes its limit past the threshold.
     @discardableResult
     public func track(url: String) -> Breach? {
-        lock.withLock {
-            guard stored.isEnabled else { return nil }
-            let date = now()
-            let endpoint = Self.endpoint(for: url)
-            requests.append(Request(date: date, endpoint: endpoint))
-            let keep = ([stored.timeWindow, Self.minimumHistory] + stored.endpointLimits.values.map(\.timeWindow)).max() ?? Self.minimumHistory
-            requests.removeAll { date.timeIntervalSince($0.date) > keep }
+        lock.withLock { trackLocked(url: url) }
+    }
 
-            let (limit, window, limitedEndpoint) = rule(for: endpoint)
-            let count = count(endpoint: limitedEndpoint, window: window, at: date)
-            guard count > limit else { return nil }
-            let emoji = limitedEndpoint == nil ? stored.alertEmoji : Self.defaultAlertEmoji
-            let text = limitedEndpoint == nil ? stored.alertMessage : Self.defaultAlertMessage
-            let breach = Breach(
-                timestamp: date,
-                requestCount: count,
-                threshold: limit,
-                endpoint: limitedEndpoint,
-                message: "\(emoji) \(text) (\(count)/\(limit))"
-            )
-            breachList.append(breach)
-            if breachList.count > Self.maxBreaches {
-                breachList.removeFirst(breachList.count - Self.maxBreaches)
-            }
-            return breach
+    /// `track` with the lock held.
+    private func trackLocked(url: String) -> Breach? {
+        guard stored.isEnabled else { return nil }
+        let date = now()
+        let endpoint = Self.endpoint(for: url)
+        requests.append(Request(date: date, endpoint: endpoint))
+        let keep = ([stored.timeWindow, Self.minimumHistory] + stored.endpointLimits.values.map(\.timeWindow)).max() ?? Self.minimumHistory
+        requests.removeAll { date.timeIntervalSince($0.date) > keep }
+
+        let (limit, window, limitedEndpoint) = rule(for: endpoint)
+        let count = count(endpoint: limitedEndpoint, window: window, at: date)
+        guard count > limit else { return nil }
+        let emoji = limitedEndpoint == nil ? stored.alertEmoji : Self.defaultAlertEmoji
+        let text = limitedEndpoint == nil ? stored.alertMessage : Self.defaultAlertMessage
+        let breach = Breach(
+            timestamp: date,
+            requestCount: count,
+            threshold: limit,
+            endpoint: limitedEndpoint,
+            message: "\(emoji) \(text) (\(count)/\(limit))"
+        )
+        breachList.append(breach)
+        if breachList.count > Self.maxBreaches {
+            breachList.removeFirst(breachList.count - Self.maxBreaches)
         }
+        return breach
     }
 
     /// Requests in the window: an endpoint's own window when it has a limit, else the global one.

@@ -108,6 +108,14 @@ public final class NetworkThresholdTracker: @unchecked Sendable {
         triggerAlert(breach)
     }
 
+    /// Decides whether to block a request and counts it in one step, so concurrent requests can't
+    /// all get under the limit. A breach is reported in the app.
+    func admitRequest(url: URL) -> Bool {
+        let (blocked, breach) = core.admit(url: url.absoluteString)
+        if let breach { triggerAlert(breach) }
+        return blocked
+    }
+
     /// Whether blocking is on and this request's limit is already reached. Ask before `trackRequest`.
     func shouldBlockRequest(url: URL) -> Bool {
         core.shouldBlock(url: url.absoluteString)

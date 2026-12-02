@@ -68,6 +68,17 @@ struct RequestThresholdTrackerTests {
         #expect(!tracker.shouldBlock(url: "https://a.test/a"))
     }
 
+    @Test func concurrentRequestsCanNotAllGetUnderTheLimit() async {
+        let clock = Clock()
+        let tracker = tracker(clock) { $0.limit = 1; $0.shouldBlockRequests = true }
+        let blocked = await withTaskGroup(of: Bool.self) { group in
+            for _ in 0 ..< 20 { group.addTask { tracker.admit(url: "https://a.test/a").blocked } }
+            return await group.reduce(0) { $0 + ($1 ? 1 : 0) }
+        }
+        #expect(blocked == 19)
+        #expect(tracker.currentCount() == 20)
+    }
+
     @Test func turningTrackingOffForgetsTheCountButClearingKeepsTheSettings() {
         let clock = Clock()
         let tracker = tracker(clock) { $0.limit = 1 }

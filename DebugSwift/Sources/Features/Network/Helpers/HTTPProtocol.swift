@@ -130,12 +130,9 @@ public final class CustomHTTPProtocol: URLProtocol, @unchecked Sendable {
         URLProtocol.setProperty(true, forKey: CustomHTTPProtocol.requestProperty, in: newRequest)
         
         // Request threshold: with blocking on, a request past its limit is answered with a 403 and
-        // not sent, as on Android. Asked before counting, then the request is counted either way.
+        // not sent, as on Android. Decided and counted in one step; the request is counted either way.
         if let url = request.url {
-            let tracker = NetworkThresholdTracker.shared
-            let blocked = tracker.shouldBlockRequest(url: url)
-            tracker.trackRequest(url: url)
-            if blocked {
+            if NetworkThresholdTracker.shared.admitRequest(url: url) {
                 injectHTTPError(
                     statusCode: 403,
                     for: request,
