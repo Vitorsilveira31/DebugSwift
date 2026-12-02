@@ -24,6 +24,9 @@ struct RequestThresholdTrackerTests {
         #expect(RequestThresholdTracker.endpoint(for: "https://a.test/v1/users/42?x=1") == "v1/users")
         #expect(RequestThresholdTracker.endpoint(for: "https://a.test/") == "a.test")
         #expect(RequestThresholdTracker.endpoint(for: "https://a.test") == "a.test")
+        // An encoded slash stays in its segment, as both platforms read it before.
+        #expect(RequestThresholdTracker.endpoint(for: "https://a.test/v1/a%2Fb/42") == "v1/a/b")
+        #expect(RequestThresholdTracker.endpoint(for: "https://a.test/caf%C3%A9/x") == "café/x")
     }
 
     @Test func countsNothingWhileOff() {

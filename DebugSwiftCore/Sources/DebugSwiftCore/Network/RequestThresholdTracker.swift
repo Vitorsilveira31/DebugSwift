@@ -93,7 +93,10 @@ public final class RequestThresholdTracker: @unchecked Sendable {
     /// The endpoint a URL counts under: its first two path components, else its host.
     public static func endpoint(for url: String) -> String {
         guard let components = URLComponents(string: url) else { return "unknown" }
-        let path = components.path.split(separator: "/").filter { !$0.isEmpty }.prefix(2)
+        // Split the encoded path first, then decode each segment, as iOS's `pathComponents` and
+        // Android's `pathSegments` did: an encoded `/` (`%2F`) stays inside its segment.
+        let path = components.percentEncodedPath.split(separator: "/").filter { !$0.isEmpty }.prefix(2)
+            .map { $0.removingPercentEncoding ?? String($0) }
         if !path.isEmpty { return path.joined(separator: "/") }
         return components.host ?? "unknown"
     }
