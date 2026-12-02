@@ -452,6 +452,10 @@ public final class CustomHTTPProtocol: URLProtocol, @unchecked Sendable {
         session?.invalidateAndCancel()
         session = nil
 
+        // A request already reported (answered locally, as a blocked one is) needs nothing more,
+        // so its upload stream isn't read.
+        guard markReportedIfNeeded() else { return }
+
         let url = request.url
         let method = request.httpMethod
         let requestData = request.httpBody ?? request.httpBodyStream?.toData()
@@ -465,8 +469,6 @@ public final class CustomHTTPProtocol: URLProtocol, @unchecked Sendable {
         let requestId = request.requestId
         let cachePolicy = getCachePolicy(value: request.cachePolicy.rawValue)
         let matchedResponseModifier = matchedRewriteRule != nil
-
-        guard markReportedIfNeeded() else { return }
 
         Task { @MainActor in
             guard NetworkHelper.shared.isNetworkEnable else {
