@@ -84,8 +84,14 @@ object AndroidDebugTools {
     internal const val PREFS = "debugswift.android"
     internal const val MAX_RECORDS = 500
     internal const val CLEAR_FAILED = "The request list could not be cleared."
-    internal const val MAX_NETWORK_HISTORY_RECORDS = 10_000
-    internal const val NETWORK_HISTORY_RETENTION_MS = 7L * 24 * 60 * 60 * 1_000
+    /** How the OkHttp capture's notice for a body too large to keep starts. */
+    internal const val UNKEPT_BODY_PREFIX = "[DebugSwift: body"
+
+    /** Whether a captured body is the notice that stands in for one too large to keep. */
+    internal fun isUnkeptBodyNotice(text: String): Boolean =
+        text.startsWith(UNKEPT_BODY_PREFIX) && text.contains("not kept: larger than")
+    internal const val DAY_MS = 24L * 60 * 60 * 1_000
+    internal const val NETWORK_HISTORY_RETENTION_MS = 7 * DAY_MS
     internal const val MAX_WEBSOCKET_CONNECTIONS = 200
     internal const val MAX_WEBSOCKET_FRAMES = 1000
     internal const val MAIN_THREAD_STALL_MS = 700L
@@ -107,8 +113,6 @@ object AndroidDebugTools {
     internal val persistenceExecutor = Executors.newSingleThreadExecutor { task ->
         Thread(task, "DebugSwiftHistory").apply { isDaemon = true }
     }
-    internal val networkHistoryRecords = CopyOnWriteArrayList<NetworkRecord>()
-    @Volatile internal var currentNetworkSessionID = UUID.randomUUID().toString()
     internal val webSocketRecords = CopyOnWriteArrayList<String>()
     internal val webSocketConnections = CopyOnWriteArrayList<WebSocketConnectionRecord>()
     internal val webSocketByInstance = ConcurrentHashMap<WebSocket, String>()
@@ -274,8 +278,7 @@ object AndroidDebugTools {
         val error: String,
         val graphqlOperation: String,
         val source: String,
-        val id: String = UUID.randomUUID().toString(),
-        val sessionID: String = currentNetworkSessionID
+        val id: String = UUID.randomUUID().toString()
     )
 
     internal val networkReplayClient by lazy { OkHttpClient() }
@@ -356,7 +359,7 @@ object AndroidDebugTools {
         // The retention window decides which saved requests load, so it is read first.
         networkHistoryRetentionMs = applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getLong(HISTORY_RETENTION_KEY, NETWORK_HISTORY_RETENTION_MS)
-        loadNetworkHistory(applicationContext)
+        openNetworkHistory(applicationContext, (networkHistoryRetentionMs / DAY_MS).toInt().coerceAtLeast(1))
         // The live request list is DebugSwiftCore's; Android keeps fewer rows than iOS to bound memory.
         storeCall("store.configure", JSONObject().put("capacity", MAX_RECORDS).put("webViewCapacity", webViewMaxStoredRequests))
         loadCrashHistory(applicationContext)
@@ -804,11 +807,18 @@ object AndroidDebugTools {
         rememberReplayRequest(record.id, ReplayRequest(url, requestHeaders, requestBody))
         // DebugSwiftCore keeps the list, as on iOS, and drops WebView rows past their limit first.
         storeCall("store.add", JSONObject().put("record", inspectorRecordJSON(record)))
-        if (isPersistableNetworkRecord(record)) {
-            networkHistoryRecords.add(record)
-            trimNetworkHistory()
-            persistNetworkHistory()
-        }
+        // Session History is DebugSwiftCore's too; it keeps HTTP requests that are not file downloads.
+        // It is told which bodies are partial: cut above, or replaced by the capture's notice for a
+        // body too large to keep. Sizes are not compared: the wire size and the decoded text differ
+        // for UTF-16 and compressed bodies.
+        val requestCut = masked.requestBody.length > 32_000 || isUnkeptBodyNotice(requestBody)
+        val answer = masked.decryptedResponseBody.ifEmpty { null }
+        val responseCut = if (answer != null) answer.length > 64_000
+            else masked.responseBody.length > 64_000 || isUnkeptBodyNotice(responseBody)
+        historyCall("history.add", JSONObject()
+            .put("record", inspectorRecordJSON(record))
+            .put("requestBodyCut", requestCut)
+            .put("responseBodyCut", responseCut))
         appendAgentEntry(
             kind = "network",
             location = "OkHttp/$source",
@@ -986,20 +996,17 @@ object AndroidDebugTools {
             "http" -> {
                 if (!storeCall("store.clear", JSONObject().put("featureID", "http")).has("count")) return CLEAR_FAILED
                 networkFilter = ""
-                persistNetworkHistory()
                 publishEvent("network", "HTTP history cleared")
                 return "HTTP history cleared."
             }
             "graphql" -> {
                 if (!storeCall("store.clear", JSONObject().put("featureID", "graphql")).has("count")) return CLEAR_FAILED
-                persistNetworkHistory()
                 publishEvent("network", "GraphQL history cleared")
                 return "GraphQL history cleared."
             }
             "webview_network" -> {
                 if (!storeCall("store.clear", JSONObject().put("featureID", "webview_network")).has("count")) return CLEAR_FAILED
                 webViewHosts.clear()
-                persistNetworkHistory()
                 publishEvent("network", "WebView history cleared")
                 return "WebView history cleared."
             }
@@ -1009,14 +1016,11 @@ object AndroidDebugTools {
             "har_export" -> {
                 if (!storeCall("store.clear", JSONObject().put("featureID", "http")).has("count")) return CLEAR_FAILED
                 networkFilter = ""
-                persistNetworkHistory()
                 publishEvent("network", "HTTP history cleared")
                 return "HTTP history cleared."
             }
             "network_history" -> {
-                networkHistoryRecords.clear()
-                currentNetworkSessionID = UUID.randomUUID().toString()
-                persistNetworkHistory()
+                historyCall("history.clear")
                 publishEvent("network", "Saved network sessions cleared")
                 return "Saved network sessions cleared."
             }
@@ -1493,18 +1497,17 @@ object AndroidDebugTools {
                 clear("http")
                 clear("webview_network")
                 clearWebSocketHistory()
-                networkHistoryRecords.clear()
-                persistNetworkHistory()
+                historyCall("history.clear")
                 ok("All network data cleared.")
             }
             "network.sessionHistory" -> {
                 val days = args.optInt("retentionDays", 7).coerceIn(1, 365)
-                networkHistoryRetentionMs = days * 24L * 60 * 60 * 1_000
+                networkHistoryRetentionMs = days * DAY_MS
                 context?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit()
                     ?.putLong(HISTORY_RETENTION_KEY, networkHistoryRetentionMs)?.apply()
-                trimNetworkHistory()
-                // Rewrite the file now, so requests outside the new window cannot come back after a restart.
-                persistNetworkHistory()
+                val settings = JSONObject().put("retentionDays", days)
+                if (args.has("batchSize")) settings.put("batchSize", args.optInt("batchSize", 2).coerceAtLeast(1))
+                historyCall("history.configure", settings)
                 ok()
             }
             "network.threshold.get" -> {
@@ -1576,8 +1579,8 @@ object AndroidDebugTools {
             }
             "network.history.reload" -> {
                 val ctx = context ?: return fail("Android runtime has not been installed.")
-                networkHistoryRecords.clear()
-                loadNetworkHistory(ctx)
+                // Reads the saved file again, after writing what is pending.
+                historyCall("history.open", JSONObject().put("directory", ctx.filesDir.path))
                 ok()
             }
             "network.injection.csv" -> JSONObject().put("csv", networkInjectionRulesCSV()).toString()

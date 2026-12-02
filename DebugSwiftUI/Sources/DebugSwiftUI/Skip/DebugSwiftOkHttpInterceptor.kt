@@ -21,7 +21,7 @@ class DebugSwiftOkHttpInterceptor : Interceptor {
         const val INSPECTED_BODY_LIMIT = 1_000_000L
 
         fun tooLargeToKeep(size: Long?): String =
-            "[DebugSwift: body${size?.let { " of $it bytes" } ?: ""} not kept: larger than $INSPECTED_BODY_LIMIT bytes, too large to mask]"
+            "${AndroidDebugTools.UNKEPT_BODY_PREFIX}${size?.let { " of $it bytes" } ?: ""} not kept: larger than $INSPECTED_BODY_LIMIT bytes, too large to mask]"
     }
 
     override fun intercept(chain: Interceptor.Chain): Response {
@@ -33,15 +33,19 @@ class DebugSwiftOkHttpInterceptor : Interceptor {
         val start = SystemClock.elapsedRealtime()
         // Whole bodies only: a cut JSON body no longer parses and so could not be masked. One too
         // large to read whole is not kept; recordNetwork masks, then trims for display.
+        // The size read, for a body that doesn't declare its length: a body replaced by the
+        // too-large notice must still count as larger than what was kept.
+        var readBytes = 0L
         val requestBody = runCatching {
             val buffer = Buffer()
             request.body?.writeTo(buffer)
+            readBytes = buffer.size
             // The declared type: the body's media type, else the request's Content-Type header.
             val type = request.body?.contentType()?.toString() ?: request.header("Content-Type")
             if (buffer.size > INSPECTED_BODY_LIMIT) tooLargeToKeep(buffer.size)
             else decodeBody(buffer.readByteArray(), type)
         }.getOrDefault("")
-        val requestBytes = request.body?.contentLength()?.takeIf { it >= 0 } ?: 0L
+        val requestBytes = request.body?.contentLength()?.takeIf { it >= 0 } ?: readBytes
 
         val delay = AndroidDebugTools.requestDelay(url, request.method)
         if (delay > 0) Thread.sleep(delay)

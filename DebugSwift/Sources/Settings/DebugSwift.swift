@@ -199,13 +199,10 @@ public extension DebugSwift {
         if disabledMethods.contains(.wkWebView) {
             featureIDs.removeAll { $0 == "webview_network" }
         }
-        #if canImport(SwiftData)
-        if #available(iOS 17.0, *),
-           FeatureHandling.enabledBetaFeatures.contains(.networkSessionPersistence),
-           NetworkSessionPersistenceManager.isPersistenceEnabledPreference {
+        if FeatureHandling.enabledBetaFeatures.contains(.networkSessionPersistence),
+           NetworkSessionHistorySettings.isEnabledPreference {
             featureIDs.append("network_history")
         }
-        #endif
         return featureIDs
     }
 

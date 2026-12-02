@@ -69,18 +69,16 @@ final class HttpDatasource: @unchecked Sendable {
         if model.isWebView {
             store.webViewCapacity = Self.webViewCapacity(total: store.capacity)
         }
-        guard store.add(model.inspectorRequest) else { return false }
+        let row = model.inspectorRequest
+        guard store.add(row) else { return false }
         EventBusSubscriber.shared.publish(DebugEvent(
             timestamp: Date(),
             domain: .network,
             summary: "\(model.method ?? "GET") \(model.url?.path ?? model.url?.host ?? "unknown")"
         ))
 
-#if canImport(SwiftData)
-        if #available(iOS 17.0, *) {
-            NetworkSessionPersistenceManager.enqueuePersist(from: model)
-        }
-#endif
+        // Session History masks what it saves, as on Android.
+        NetworkSessionHistory.shared.add(row, sanitizer: DebugSwift.Network.shared.sanitizer)
         return true
     }
 

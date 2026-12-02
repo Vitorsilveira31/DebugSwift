@@ -19,6 +19,10 @@ import debug.swift.android.exportHar
 import debug.swift.android.failNextNetworkRequest
 import debug.swift.android.matchingNetworkRewriteRule
 import debug.swift.android.networkInspectorSnapshotJSON
+import debug.swift.android.networkSessionHistorySnapshotJSON
+import debug.swift.android.networkSessionRequestsSnapshotJSON
+import debug.swift.android.performNetworkSessionHistoryAction
+import debug.swift.android.replayNetworkSessionRequest
 import debug.swift.android.pushStateJSON
 import debug.swift.android.setDocumentationRecording
 import debug.swift.android.writeAgentSnapshot
@@ -237,17 +241,11 @@ class DebugSwiftPanelTest {
         assertTrue("The decrypted body lost its other fields", live.contains("kept-$marker"))
         assertTrue("The encoded password reached the inspector: $live", !live.contains("hunter2-$marker"))
 
-        // What a history reload reads back.
-        val history = java.io.File(
-            androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext.filesDir,
-            "debugswift-network-history.json"
-        )
-        val deadline = System.currentTimeMillis() + 10_000
-        while (System.currentTimeMillis() < deadline && !(history.isFile && history.readText().contains("decrypted-$marker"))) {
-            Thread.sleep(200)
-        }
-        val saved = history.readText()
+        // What a history reload reads back from DebugSwiftCore's file.
+        AndroidDebugTools.hostAPI("network.history.reload", "{}")
+        val saved = AndroidDebugTools.networkInspectorSnapshotJSON("network_history")
         assertTrue("This run's request was not saved to history", saved.contains("decrypted-$marker"))
+        assertTrue("The decrypted body lost its other fields in history", saved.contains("kept-$marker"))
         assertTrue("The encoded password reached saved history", !saved.contains("hunter2-$marker"))
     }
 
@@ -577,38 +575,91 @@ class DebugSwiftPanelTest {
     }
 
     @Test
-    fun savedHistoryIsMaskedWhenItLoads() {
-        // A history file as an older version wrote it: a decrypted body with an encoded key, unmasked.
+    fun anOversizedRequestWithoutALengthIsNotReplayedFromHistory() {
         val marker = java.util.UUID.randomUUID().toString().take(8)
-        val history = java.io.File(
-            androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext.filesDir,
-            "debugswift-network-history.json"
-        )
-        val row = org.json.JSONObject()
-            .put("id", "legacy-$marker").put("sessionID", "legacy-session")
-            .put("timestamp", System.currentTimeMillis()).put("method", "GET")
-            .put("url", "https://api.example.test/legacy-$marker").put("status", 200)
-            .put("durationMs", 5).put("requestBytes", 0).put("responseBytes", 10)
-            .put("requestHeaders", org.json.JSONObject())
-            .put("responseHeaders", org.json.JSONObject().put("Content-Type", "application/json"))
-            .put("requestBody", "").put("responseBody", "{}")
-            .put("decryptedResponseBody", "pass%77ord=legacy-secret-$marker&note=kept-$marker")
-            .put("error", "").put("graphqlOperation", "").put("source", "http")
-        history.writeText(org.json.JSONObject().put("requests", org.json.JSONArray().put(row)).toString())
+        // A streamed body: OkHttp reports no content length.
+        val body = object : okhttp3.RequestBody() {
+            override fun contentType() = "application/json".toMediaType()
+            override fun contentLength() = -1L
+            override fun writeTo(sink: okio.BufferedSink) {
+                sink.writeUtf8("[" + "1,".repeat(1_100_000) + "1]")
+            }
+        }
+        val client = okhttp3.OkHttpClient.Builder()
+            .addInterceptor(debug.swift.android.DebugSwiftOkHttpInterceptor())
+            .addInterceptor { chain ->
+                okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200).message("OK").body("{}".toResponseBody("application/json".toMediaType())).build()
+            }
+            .build()
+        client.newCall(okhttp3.Request.Builder().url("https://api.example.test/stream-$marker").post(body).build()).execute().close()
 
+        val saved = org.json.JSONObject(AndroidDebugTools.networkInspectorSnapshotJSON("network_history")).getJSONArray("requests")
+        val id = (0 until saved.length()).map(saved::getJSONObject)
+            .first { it.getString("url").endsWith("stream-$marker") }.getString("id")
+        val replay = AndroidDebugTools.replayNetworkSessionRequest(id)
+        assertTrue(replay, replay.startsWith("This request can't be replayed"))
+    }
+
+    @Test
+    fun aCompleteUTF16RequestIsReplayableFromHistory() {
+        val marker = java.util.UUID.randomUUID().toString().take(8)
+        val client = okhttp3.OkHttpClient.Builder()
+            .addInterceptor(debug.swift.android.DebugSwiftOkHttpInterceptor())
+            .addInterceptor { chain ->
+                okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200).message("OK").body("{}".toResponseBody("application/json".toMediaType())).build()
+            }
+            .build()
+        // 22 bytes on the wire, 11 characters of text.
+        val body = """{"ok":true}""".toByteArray(Charsets.UTF_16LE).toRequestBody("application/json; charset=utf-16le".toMediaType())
+        client.newCall(okhttp3.Request.Builder().url("https://api.example.test/utf16-$marker").post(body).build()).execute().close()
+
+        val saved = org.json.JSONObject(AndroidDebugTools.networkInspectorSnapshotJSON("network_history")).getJSONArray("requests")
+        val id = (0 until saved.length()).map(saved::getJSONObject)
+            .first { it.getString("url").endsWith("utf16-$marker") }.getString("id")
+        val replay = AndroidDebugTools.replayNetworkSessionRequest(id)
+        assertTrue(replay, replay.startsWith("Request replay started"))
+    }
+
+    @Test
+    fun savedHistoryComesBackFromDebugSwiftCoresFile() {
+        val marker = java.util.UUID.randomUUID().toString().take(8)
+        AndroidDebugTools.recordNetwork(
+            method = "POST",
+            url = "https://api.example.test/saved-$marker",
+            status = 201,
+            durationMs = 5,
+            requestBytes = 2,
+            responseBytes = 2,
+            requestBody = "{}",
+            responseBody = "{}",
+            requestHeaders = mapOf("Content-Type" to listOf("application/json")),
+            responseHeaders = mapOf("Content-Type" to listOf("application/json"))
+        )
         val reloaded = AndroidDebugTools.hostAPI("network.history.reload", "{}")
         assertTrue("Reloading failed: $reloaded", org.json.JSONObject(reloaded).optBoolean("ok"))
-        val loaded = AndroidDebugTools.networkInspectorSnapshotJSON("network_history")
-        assertTrue("The saved request did not load", loaded.contains("legacy-$marker"))
-        assertTrue("The loaded body lost its other fields", loaded.contains("kept-$marker"))
-        assertTrue("The loaded record kept the password: $loaded", !loaded.contains("legacy-secret-$marker"))
+        val file = java.io.File(
+            androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext.filesDir,
+            "debugswift-session-history.json"
+        )
+        assertTrue("DebugSwiftCore's history file is missing the request", file.readText().contains("saved-$marker"))
 
-        // Loading rewrites the file, masked.
-        val deadline = System.currentTimeMillis() + 10_000
-        while (System.currentTimeMillis() < deadline && history.readText().contains("legacy-secret-$marker")) {
-            Thread.sleep(200)
+        // The running session lists it, and a session becomes Response Modifier rules as on iOS.
+        val sessions = org.json.JSONObject(AndroidDebugTools.networkSessionHistorySnapshotJSON()).getJSONArray("sessions")
+        val active = (0 until sessions.length()).map(sessions::getJSONObject).first { it.getBoolean("isActive") }
+        val requests = AndroidDebugTools.networkSessionRequestsSnapshotJSON(active.getString("id"))
+        assertTrue("The session lost the request", requests.contains("saved-$marker"))
+        val original = AndroidDebugTools.networkInjectionSettingsJSON()
+        try {
+            val imported = AndroidDebugTools.performNetworkSessionHistoryAction("import_session", active.getString("id"))
+            assertTrue(imported, imported.startsWith("Replaced existing Response Modifier rules"))
+            val rules = org.json.JSONObject(AndroidDebugTools.networkInjectionSettingsJSON())
+                .getJSONObject("rewrite").getJSONArray("rules").toString()
+            assertTrue(rules, rules.contains("saved-$marker"))
+        } finally {
+            AndroidDebugTools.applyNetworkInjectionSettingsJSON(original)
         }
-        assertTrue("The rewritten history file kept the password", !history.readText().contains("legacy-secret-$marker"))
     }
 
     @Test

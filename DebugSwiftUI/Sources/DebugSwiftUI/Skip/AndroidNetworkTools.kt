@@ -36,28 +36,13 @@ fun AndroidDebugTools.exportHar(featureID: String = "network_history"): File? {
         publishEvent("resources", "Exported ${capturedRecords(featureID).size} network requests to ${file.name}")
         return file
     }
-    val entries = org.json.JSONArray()
-    // DebugSwiftCore writes the HAR, as on iOS; the records are already masked.
-    liveHistoryRecords().forEach { record ->
-        entries.put(
-            org.json.JSONObject()
-                .put("method", record.method)
-                .put("url", record.url)
-                .put("startedAt", record.timestamp)
-                .put("durationMs", record.durationMs)
-                .put("status", record.status)
-                .put("requestHeaders", headersJSON(record.requestHeaders))
-                .put("responseHeaders", headersJSON(record.responseHeaders))
-                .put("requestBody", record.requestBody)
-                .put("responseBody", record.responseBody)
-        )
-    }
-    if (entries.length() == 0) return null
-    val reply = JSONObject(DebugSwiftCoreBridge.call("har.encode", JSONObject().put("records", entries).toString()))
-    val file = File(context.cacheDir, "debugswift-${System.currentTimeMillis()}.har")
-    file.writeText(reply.optString("json"))
-    publishEvent("resources", "Exported ${entries.length()} network requests to ${file.name}")
-    return file
+    // Session History is DebugSwiftCore's too; it writes the HAR of the saved, masked requests.
+    val historyJSON = historyCall("history.har").optString("json")
+    if (historyJSON.isEmpty()) return null
+    val historyFile = File(context.cacheDir, "debugswift-${System.currentTimeMillis()}.har")
+    historyFile.writeText(historyJSON)
+    publishEvent("resources", "Exported saved network requests to ${historyFile.name}")
+    return historyFile
 }
 
 internal fun AndroidDebugTools.exportWebSockets(context: Context): File =
@@ -74,126 +59,34 @@ internal fun AndroidDebugTools.exportWebSockets(context: Context): File =
         }.ifEmpty { webSocketRecords.joinToString("\n\n") })
     }
 
-internal fun AndroidDebugTools.loadNetworkHistory(context: Context) {
-    val file = File(context.filesDir, "debugswift-network-history.json")
-    if (!file.isFile) return
-    runCatching {
-        val rows = org.json.JSONObject(file.readText()).optJSONArray("requests") ?: return
-        val cutoff = System.currentTimeMillis() - networkHistoryRetentionMs
-        for (index in 0 until rows.length()) {
-            val row = rows.getJSONObject(index)
-            // Files written before capture was masked hold raw values; mask them on load.
-            val masked = DebugSwiftNetworkSanitizer.sanitize(
-                url = row.optString("url"),
-                requestHeaders = decodeHeaders(row.optJSONObject("requestHeaders")),
-                responseHeaders = decodeHeaders(row.optJSONObject("responseHeaders")),
-                requestBody = row.optString("requestBody"),
-                responseBody = row.optString("responseBody"),
-                decryptedResponseBody = row.optString("decryptedResponseBody")
-            )
-            val record = NetworkRecord(
-                    timestamp = row.optLong("timestamp"),
-                    method = row.optString("method"),
-                    url = masked.url,
-                    status = row.optInt("status"),
-                    durationMs = row.optLong("durationMs"),
-                    requestBytes = row.optLong("requestBytes"),
-                    responseBytes = row.optLong("responseBytes"),
-                    requestHeaders = masked.requestHeaders,
-                    responseHeaders = masked.responseHeaders,
-                    requestBody = masked.requestBody,
-                    responseBody = masked.responseBody,
-                    decryptedResponseBody = masked.decryptedResponseBody.take(64_000),
-                    error = row.optString("error"),
-                    graphqlOperation = row.optString("graphqlOperation"),
-                    source = row.optString("source", "http"),
-                    id = row.optString("id").ifBlank { UUID.randomUUID().toString() },
-                    sessionID = row.optString("sessionID").ifBlank { "legacy-session" }
-                )
-            if (record.timestamp >= cutoff && isPersistableNetworkRecord(record)) {
-                networkHistoryRecords.add(record)
-            }
-        }
-        trimNetworkHistory()
-        // Rewrite the file so raw values from older versions do not stay on disk.
-        persistNetworkHistory()
-    }.onFailure { error ->
-        log("Could not read saved network history: ${error.message}", Log.WARN)
-    }
-}
+/** Calls one of DebugSwiftCore's `history.*` operations: Session History, kept the same way on iOS. */
+internal fun AndroidDebugTools.historyCall(operation: String, arguments: JSONObject = JSONObject()): JSONObject =
+    storeCall(operation, arguments)
 
-internal fun AndroidDebugTools.persistNetworkHistory() {
-    val context = appContext ?: return
-    val cutoff = System.currentTimeMillis() - networkHistoryRetentionMs
-    val snapshot = networkHistoryRecords.filter { it.timestamp >= cutoff }
-        .takeLast(MAX_NETWORK_HISTORY_RECORDS)
+/** One saved request, or null when it is gone. */
+internal fun AndroidDebugTools.historyRecord(id: String): NetworkRecord? =
+    historyCall("history.request", JSONObject().put("id", id)).optJSONObject("record")
+        ?.takeIf { it.length() > 0 }?.let { recordFromRow(it) }
+
+/** Every saved request inside the retention window, oldest first. */
+internal fun AndroidDebugTools.historyRecords(): List<NetworkRecord> = recordsFromJSON(historyCall("history.all").optString("json"))
+
+/**
+ * Opens Session History in the app's files folder. The settings apply at once, so requests captured
+ * at launch are kept; the file is read on the persistence executor and merged with them. The file an
+ * earlier version wrote is deleted: DebugSwiftCore keeps its own, in the format iOS writes.
+ */
+internal fun AndroidDebugTools.openNetworkHistory(context: Context, retentionDays: Int) {
+    historyCall("history.configure", JSONObject().put("isEnabled", true).put("retentionDays", retentionDays))
     persistenceExecutor.execute {
-        runCatching {
-            val rows = org.json.JSONArray()
-            snapshot.forEach { record ->
-                rows.put(org.json.JSONObject()
-                    .put("timestamp", record.timestamp)
-                    .put("method", record.method)
-                    .put("url", record.url)
-                    .put("status", record.status)
-                    .put("durationMs", record.durationMs)
-                    .put("requestBytes", record.requestBytes)
-                    .put("responseBytes", record.responseBytes)
-                    .put("requestHeaders", encodeHeaders(record.requestHeaders))
-                    .put("responseHeaders", encodeHeaders(record.responseHeaders))
-                    .put("requestBody", record.requestBody.take(8_000))
-                    .put("responseBody", record.responseBody.take(16_000))
-                    .put("decryptedResponseBody", record.decryptedResponseBody.take(16_000))
-                    .put("error", record.error)
-                    .put("graphqlOperation", record.graphqlOperation)
-                    .put("source", record.source)
-                    .put("id", record.id)
-                    .put("sessionID", record.sessionID))
-            }
-            val target = File(context.filesDir, "debugswift-network-history.json")
-            val temporary = File(context.filesDir, "debugswift-network-history.tmp")
-            temporary.writeText(org.json.JSONObject().put("requests", rows).toString())
-            if (!temporary.renameTo(target)) {
-                target.writeText(temporary.readText())
-                temporary.delete()
-            }
-        }
+        File(context.filesDir, "debugswift-network-history.json").delete()
+        File(context.filesDir, "debugswift-network-history.tmp").delete()
+        historyCall("history.open", JSONObject().put("directory", context.filesDir.path))
     }
-}
-
-internal fun AndroidDebugTools.isPersistableNetworkRecord(record: NetworkRecord): Boolean {
-    if (record.source != "http") return false
-    val contentType = headerValue(record.responseHeaders, "Content-Type")?.lowercase(Locale.ROOT).orEmpty()
-    val contentDisposition = headerValue(record.responseHeaders, "Content-Disposition")?.lowercase(Locale.ROOT).orEmpty()
-    val fileMarkers = listOf(
-        "image/", "video/", "audio/", "application/pdf", "application/zip",
-        "application/x-zip-compressed", "application/octet-stream", "multipart/form-data",
-        "application/vnd.ms-excel", "application/vnd.openxmlformats-officedocument",
-        "application/msword", "application/vnd.ms-powerpoint"
-    )
-    return fileMarkers.none { marker -> contentType.contains(marker) } && !contentDisposition.contains("attachment")
-}
-
-internal fun AndroidDebugTools.trimNetworkHistory() {
-    val cutoff = System.currentTimeMillis() - networkHistoryRetentionMs
-    networkHistoryRecords.removeAll { it.timestamp < cutoff || !isPersistableNetworkRecord(it) }
-    while (networkHistoryRecords.size > MAX_NETWORK_HISTORY_RECORDS) networkHistoryRecords.removeAt(0)
 }
 
 internal fun AndroidDebugTools.encodeHeaders(headers: Map<String, List<String>>): org.json.JSONObject =
     org.json.JSONObject().also { json -> headers.forEach { (key, values) -> json.put(key, org.json.JSONArray(values)) } }
-
-internal fun AndroidDebugTools.decodeHeaders(headers: org.json.JSONObject?): Map<String, List<String>> {
-    if (headers == null) return emptyMap()
-    return buildMap {
-        val keys = headers.keys()
-        while (keys.hasNext()) {
-            val key = keys.next()
-            val values = headers.optJSONArray(key) ?: continue
-            put(key, buildList { for (index in 0 until values.length()) add(values.optString(index)) })
-        }
-    }
-}
 
 internal fun AndroidDebugTools.headerValue(headers: Map<String, List<String>>, name: String): String? =
     headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value?.firstOrNull()
@@ -224,9 +117,14 @@ internal fun AndroidDebugTools.networkSnapshot(featureID: String): String {
         return "Response decryption: ${if (DebugSwiftNetworkConfig.isDecryptionEnabled()) "enabled" else "disabled"}\nRegistered URL patterns: ${DebugSwiftNetworkConfig.decryptors.size}\nKeys are kept in memory for this process."
     }
     val historyDescription = if (featureID == "network_history") {
-        "Saved HTTP sessions: ${networkHistoryRecords.groupBy { it.sessionID }.size} · requests: ${networkHistoryRecords.size}\nHistory is retained for the last 7 days.\n"
+        historyCall("history.sessions").optString("json").let { json ->
+            val snapshot = runCatching { JSONObject(json) }.getOrElse { JSONObject() }
+            val sessions = snapshot.optJSONArray("sessions") ?: JSONArray()
+            val requests = (0 until sessions.length()).sumOf { sessions.getJSONObject(it).optInt("requestCount") }
+            "Saved HTTP sessions: ${sessions.length()} · requests: $requests\nHistory is retained for the last ${snapshot.optInt("retentionDays", 7)} days.\n"
+        }
     } else ""
-    val recordsForFeature = if (featureID == "network_history") liveHistoryRecords() else capturedRecords(featureID)
+    val recordsForFeature = if (featureID == "network_history") historyRecords() else capturedRecords(featureID)
     val matchingRecords = recordsForFeature.filter { record ->
         val query = networkFilter.trim().lowercase()
         query.isEmpty() || listOf(record.url, record.method, record.requestBody, record.responseBody, record.graphqlOperation)
@@ -255,53 +153,25 @@ fun AndroidDebugTools.networkInspectorSnapshotJSON(featureID: String): String {
     if (featureID != "network_history") {
         return storeCall("store.snapshot", JSONObject().put("featureID", featureID)).optString("json", """{"requests":[]}""")
     }
-    return inspectorRowsJSON(liveHistoryRecords().takeLast(MAX_NETWORK_HISTORY_RECORDS))
+    return historyCall("history.all").optString("json", """{"requests":[]}""")
 }
 
-fun AndroidDebugTools.networkSessionHistorySnapshotJSON(): String {
-    val cutoff = System.currentTimeMillis() - networkHistoryRetentionMs
-    val sessions = JSONArray()
-    networkHistoryRecords.asSequence()
-        .filter { it.timestamp >= cutoff }
-        .groupBy { it.sessionID }
-        .entries
-        .sortedByDescending { (_, records) -> records.minOfOrNull { it.timestamp } ?: 0L }
-        .forEach { (sessionID, records) ->
-            val startedAt = records.minOfOrNull { it.timestamp } ?: 0L
-            val endedAt = records.maxOfOrNull { it.timestamp } ?: startedAt
-            val active = sessionID == currentNetworkSessionID
-            sessions.put(JSONObject()
-                .put("id", sessionID)
-                .put("startedAtMilliseconds", startedAt)
-                .put("endedAtMilliseconds", if (active) JSONObject.NULL else endedAt)
-                .put("requestCount", records.size)
-                .put("isActive", active))
-        }
-    return JSONObject()
-        .put("sessions", sessions)
-        .put("retentionDays", networkHistoryRetentionMs / (24L * 60 * 60 * 1_000))
-        .toString()
-}
+fun AndroidDebugTools.networkSessionHistorySnapshotJSON(): String =
+    historyCall("history.sessions").optString("json", """{"sessions":[],"retentionDays":7}""")
 
-fun AndroidDebugTools.networkSessionRequestsSnapshotJSON(sessionID: String): String {
-    return inspectorRowsJSON(liveHistoryRecords().filter { it.sessionID == sessionID }.sortedBy { it.timestamp })
-}
+fun AndroidDebugTools.networkSessionRequestsSnapshotJSON(sessionID: String): String =
+    historyCall("history.requests", JSONObject().put("sessionID", sessionID)).optString("json", """{"requests":[]}""")
 
 fun AndroidDebugTools.performNetworkSessionHistoryAction(actionID: String, sessionID: String): String = when (actionID) {
     "clear_all" -> {
-        networkHistoryRecords.clear()
-        currentNetworkSessionID = UUID.randomUUID().toString()
-        persistNetworkHistory()
+        historyCall("history.clear")
         publishEvent("network", "Saved network sessions cleared")
         "All saved network sessions were cleared."
     }
     "delete_session" -> {
-        if (networkHistoryRecords.none { it.sessionID == sessionID }) {
+        if (!historyCall("history.deleteSession", JSONObject().put("id", sessionID)).optBoolean("deleted")) {
             "This session is no longer available."
         } else {
-            networkHistoryRecords.removeAll { it.sessionID == sessionID }
-            if (sessionID == currentNetworkSessionID) currentNetworkSessionID = UUID.randomUUID().toString()
-            persistNetworkHistory()
             publishEvent("network", "Deleted saved session $sessionID")
             "Network session deleted."
         }
@@ -318,38 +188,21 @@ fun AndroidDebugTools.shareNetworkSessionRequestLog(text: String): String {
 }
 
 fun AndroidDebugTools.replayNetworkSessionRequest(requestID: String): String {
-    val record = liveHistoryRecords().firstOrNull { it.id == requestID }
-        ?: return "This request is no longer available."
+    // One lookup gives the request and whether DebugSwiftCore saved only part of its body.
+    val reply = historyCall("history.request", JSONObject().put("id", requestID))
+    val row = reply.optJSONObject("record")?.takeIf { it.length() > 0 } ?: return "This request is no longer available."
+    val record = recordFromRow(row)
+    if (reply.optBoolean("requestBodyTruncated")) {
+        return "This request can't be replayed: Session History kept only part of its body."
+    }
     return replayNetworkRecord(record)
 }
 
+/** Replaces the Response Modifier rules with the ones DebugSwiftCore builds from the session, as on iOS. */
 internal fun AndroidDebugTools.importNetworkSessionAsRewriteRules(sessionID: String): String {
     return synchronized(this) {
-        val records = liveHistoryRecords().filter { it.sessionID == sessionID }.sortedBy { it.timestamp }
-        if (records.isEmpty()) return "This session has no requests to import."
-
-        val rules = JSONArray()
-        val uniqueRules = mutableSetOf<String>()
-        records.forEach { record ->
-            val pattern = record.url.trim()
-            if (pattern.isEmpty()) return@forEach
-            val responseBody = record.decryptedResponseBody.ifBlank { record.responseBody }
-            val method = record.method.trim().uppercase(Locale.ROOT)
-                .takeIf { it in setOf("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS") }
-                .orEmpty()
-            val status = record.status
-            val key = listOf(pattern, method, status?.toString().orEmpty(), responseBody).joinToString("\u001f")
-            if (!uniqueRules.add(key)) return@forEach
-            rules.put(JSONObject()
-                .put("id", UUID.randomUUID().toString())
-                .put("urlPattern", pattern)
-                .put("responseBody", responseBody)
-                .put("responseStatusCode", status ?: JSONObject.NULL)
-                .put("httpMethod", if (method.isBlank()) JSONObject.NULL else method)
-                .put("isEnabled", true)
-                .put("matchType", "exact"))
-        }
-
+        val rules = historyCall("history.rules", JSONObject().put("sessionID", sessionID)).optJSONArray("rules") ?: JSONArray()
+        if (rules.length() == 0) return "This session has no requests to import."
         val settings = JSONObject(networkInjectionSettingsJSON())
         val rewrite = settings.optJSONObject("rewrite") ?: JSONObject()
         rewrite.put("isEnabled", true)
@@ -357,7 +210,7 @@ internal fun AndroidDebugTools.importNetworkSessionAsRewriteRules(sessionID: Str
             .put("shortCircuitEnabled", true)
         settings.put("rewrite", rewrite)
         applyNetworkInjectionSettingsJSON(settings.toString())
-        return "Replaced existing Response Modifier rules with ${rules.length()} rule(s) from this session. Response Modifier is now active."
+        "Replaced existing Response Modifier rules with ${rules.length()} rule(s) from this session. Response Modifier is now active."
     }
 }
 
@@ -396,8 +249,8 @@ fun AndroidDebugTools.performNetworkInspectorAction(featureID: String, actionID:
         return shareExport(file, context)
     }
 
-    val record = (if (featureID == "network_history") liveHistoryRecords() else capturedRecords(featureID))
-        .firstOrNull { it.id == requestID }
+    val record = (if (featureID == "network_history") historyRecord(requestID)
+        else capturedRecords(featureID).firstOrNull { it.id == requestID })
         ?: return "This request is no longer available."
 
     return when (actionID) {
@@ -410,15 +263,18 @@ fun AndroidDebugTools.performNetworkInspectorAction(featureID: String, actionID:
             shareExport(file, context)
         }
         "delete" -> {
-            if (featureID == "network_history") networkHistoryRecords.removeAll { it.id == record.id }
-            else if (!storeCall("store.remove", JSONObject().put("id", record.id)).optBoolean("removed")) {
+            if (featureID == "network_history") {
+                if (!historyCall("history.remove", JSONObject().put("id", record.id)).optBoolean("removed")) {
+                    return "This request is no longer available."
+                }
+            } else if (!storeCall("store.remove", JSONObject().put("id", record.id)).optBoolean("removed")) {
                 return "This request is no longer available."
             }
-            persistNetworkHistory()
             publishEvent("network", "Removed ${record.method} ${record.url}")
             "Request removed."
         }
-        "replay" -> replayNetworkRecord(record)
+        // A saved request may have only part of its body; that check lives in the history replay.
+        "replay" -> if (featureID == "network_history") replayNetworkSessionRequest(record.id) else replayNetworkRecord(record)
         else -> "Unknown network action: $actionID."
     }
 }
@@ -507,7 +363,7 @@ internal fun AndroidDebugTools.selectNetworkRequest(featureID: String, value: St
     if (featureID !in setOf("http", "graphql", "network_history")) {
         return "Request details are not available for $featureID."
     }
-    val records = if (featureID == "network_history") liveHistoryRecords() else capturedRecords(featureID)
+    val records = if (featureID == "network_history") historyRecords() else capturedRecords(featureID)
     val matching = records.filter { record ->
         val query = networkFilter.trim().lowercase()
         query.isEmpty() || listOf(record.url, record.method, record.requestBody, record.responseBody, record.graphqlOperation)
@@ -546,8 +402,11 @@ internal fun AndroidDebugTools.storeCall(operation: String, arguments: JSONObjec
     runCatching { JSONObject(DebugSwiftCoreBridge.call(operation, arguments.toString())) }.getOrElse { JSONObject() }
 
 /** The captured requests a feature lists, oldest first, read from DebugSwiftCore's `NetworkCaptureStore`. */
-internal fun AndroidDebugTools.capturedRecords(featureID: String): List<NetworkRecord> {
-    val json = storeCall("store.snapshot", JSONObject().put("featureID", featureID)).optString("json", """{"requests":[]}""")
+internal fun AndroidDebugTools.capturedRecords(featureID: String): List<NetworkRecord> =
+    recordsFromJSON(storeCall("store.snapshot", JSONObject().put("featureID", featureID)).optString("json"))
+
+/** The records in an inspector `{"requests": [...]}`. */
+internal fun AndroidDebugTools.recordsFromJSON(json: String): List<NetworkRecord> {
     val rows = runCatching { JSONObject(json).optJSONArray("requests") }.getOrNull() ?: return emptyList()
     return (0 until rows.length()).map { recordFromRow(rows.getJSONObject(it)) }
 }
@@ -574,12 +433,6 @@ internal fun AndroidDebugTools.recordFromRow(row: JSONObject): NetworkRecord {
         source = row.optString("source", "http"),
         id = row.optString("id")
     )
-}
-
-/** Saved history inside the retention window: what every history read and action sees. */
-internal fun AndroidDebugTools.liveHistoryRecords(): List<NetworkRecord> {
-    val cutoff = System.currentTimeMillis() - networkHistoryRetentionMs
-    return networkHistoryRecords.filter { it.timestamp >= cutoff }
 }
 
 /**

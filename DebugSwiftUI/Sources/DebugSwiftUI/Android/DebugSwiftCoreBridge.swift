@@ -38,6 +38,20 @@ import SkipFuse
 /// - `store.clear`: `{featureID}`; removes the rows that feature lists and answers `{count}`.
 /// - `store.har`: `{featureID}`; answers `{json}`, a HAR 1.2 log of that feature, or "" when empty.
 /// - `store.configure`: `{capacity?, webViewCapacity?}`; how many rows, and WebView rows, are kept.
+/// - `history.open`: `{directory, isEnabled?, retentionDays?, batchSize?}`; opens `NetworkSessionHistory`,
+///   the Session History iOS keeps too, in that folder and applies the settings.
+/// - `history.configure`: `{isEnabled?, retentionDays?, batchSize?}`.
+/// - `history.add`: `{record, requestBodyCut?, responseBodyCut?}`, one record as for `network.rows`,
+///   already masked, and whether the capture kept only part of a body; answers `{added}`.
+/// - `history.sessions`: answers `{json}`, the Session History screen's `{"sessions": [...], "retentionDays": n}`.
+/// - `history.requests`: `{sessionID}`; answers `{json}`, that session's `{"requests": [...]}`.
+/// - `history.all`: answers `{json}`, every saved request as `{"requests": [...]}`.
+/// - `history.request`: `{id}`; answers `{record, requestBodyTruncated}`, the saved row (or `{}`) and
+///   whether its request body was cut when it was saved.
+/// - `history.remove`: `{id}`; answers `{removed}`. `history.deleteSession`: `{id}`; answers `{deleted}`.
+/// - `history.clear`: deletes every saved session. `history.har`: answers `{json}`, a HAR of every saved
+///   request, or "" when there is none.
+/// - `history.rules`: `{sessionID}`; answers `{rules}`, the Response Modifier rules that session becomes.
 enum DebugSwiftCoreBridge {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var sanitizer = NetworkSanitizer.default
@@ -79,6 +93,24 @@ enum DebugSwiftCoreBridge {
         case "store.clear": ["count": NetworkCaptureStore.shared.clear(featureID: input["featureID"] as? String ?? "http")]
         case "store.har": ["json": NetworkCaptureStore.shared.harJSON(featureID: input["featureID"] as? String ?? "http") ?? ""]
         case "store.configure": configureStore(input)
+        case "history.open": openHistory(input)
+        case "history.configure": configureHistory(input)
+        case "history.add": ["added": NetworkSessionHistory.shared.add(
+            inspectorRequest(input["record"] as? [String: Any] ?? [:]),
+            requestBodyCut: input["requestBodyCut"] as? Bool ?? false,
+            responseBodyCut: input["responseBodyCut"] as? Bool ?? false,
+            // Android's capture decodes bodies to text before they cross the bridge.
+            bodiesAreText: true
+        )]
+        case "history.sessions": ["json": NetworkSessionHistory.shared.sessionsJSON()]
+        case "history.requests": ["json": NetworkSessionHistory.shared.requestsJSON(sessionID: input["sessionID"] as? String ?? "")]
+        case "history.all": ["json": NetworkInspectorRequest.snapshotJSON(NetworkSessionHistory.shared.allRequests())]
+        case "history.request": historyRequest(input["id"] as? String ?? "")
+        case "history.remove": ["removed": NetworkSessionHistory.shared.remove(id: input["id"] as? String ?? "")]
+        case "history.deleteSession": ["deleted": NetworkSessionHistory.shared.deleteSession(id: input["id"] as? String ?? "")]
+        case "history.clear": clearHistory()
+        case "history.har": ["json": historyHAR()]
+        case "history.rules": ["rules": historyRules(input["sessionID"] as? String ?? "")]
         default: ["error": "Unknown DebugSwiftCore operation: \(operation)."]
         }
         guard let data = try? JSONSerialization.data(withJSONObject: output),
@@ -87,10 +119,64 @@ enum DebugSwiftCoreBridge {
     }
 
     private static func storedRequest(_ id: String) -> [String: Any] {
-        guard let request = NetworkCaptureStore.shared.request(id: id),
-              let data = try? JSONEncoder().encode(request),
+        encoded(NetworkCaptureStore.shared.request(id: id))
+    }
+
+    private static func encoded<Value: Encodable>(_ value: Value?) -> [String: Any] {
+        guard let value,
+              let data = try? JSONEncoder().encode(value),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
         return object
+    }
+
+    /// Applies the settings before opening: opening drops what is outside the retention window.
+    private static func openHistory(_ input: [String: Any]) -> [String: Any] {
+        let settings = configureHistory(input)
+        if let directory = input["directory"] as? String {
+            NetworkSessionHistory.shared.open(directory: URL(fileURLWithPath: directory, isDirectory: true))
+        }
+        return settings
+    }
+
+    private static func configureHistory(_ input: [String: Any]) -> [String: Any] {
+        let history = NetworkSessionHistory.shared
+        history.configure(
+            isEnabled: input["isEnabled"] as? Bool,
+            retentionDays: (input["retentionDays"] as? NSNumber)?.intValue,
+            batchSize: (input["batchSize"] as? NSNumber)?.intValue
+        )
+        return ["isEnabled": history.isEnabled, "retentionDays": history.retentionDays, "batchSize": history.batchSize]
+    }
+
+    private static func historyRequest(_ id: String) -> [String: Any] {
+        guard let (request, truncated) = NetworkSessionHistory.shared.savedRequest(id: id) else { return ["record": [:]] }
+        return ["record": encoded(request), "requestBodyTruncated": truncated]
+    }
+
+    private static func clearHistory() -> [String: Any] {
+        NetworkSessionHistory.shared.clearAll()
+        return ["cleared": true]
+    }
+
+    private static func historyHAR() -> String {
+        let captures = NetworkSessionHistory.shared.allRequests().map(\.harCapture)
+        guard !captures.isEmpty else { return "" }
+        return HAREncoder.encodeJSON(captures) ?? ""
+    }
+
+    /// Rules in the shape the Android injection settings read: an `id` each and explicit nulls.
+    private static func historyRules(_ sessionID: String) -> [[String: Any]] {
+        NetworkSessionHistory.shared.rewriteRules(sessionID: sessionID).map { rule in
+            [
+                "id": UUID().uuidString,
+                "urlPattern": rule.urlPattern,
+                "responseBody": rule.responseBody,
+                "responseStatusCode": rule.responseStatusCode.map { $0 as Any } ?? NSNull(),
+                "httpMethod": rule.httpMethod.map { $0.rawValue as Any } ?? NSNull(),
+                "isEnabled": rule.isEnabled,
+                "matchType": rule.matchType.rawValue
+            ]
+        }
     }
 
     private static func configureStore(_ input: [String: Any]) -> [String: Any] {

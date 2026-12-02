@@ -136,8 +136,17 @@ both platforms filter, cap and export it with the same rules: a GraphQL row is o
 body carries an operation, and WebView rows past their limit go first, never pushing out an HTTP
 row. Android keeps 500 rows and iOS 10,000.
 
-Still kept per platform, to move next: the saved session history (SwiftData on iOS, a JSON file on
-Android) and the request thresholds.
+Session History is DebugSwiftCore's `NetworkSessionHistory` on both platforms, one JSON file
+(`debugswift-session-history.json`, in Application Support/DebugSwift on iOS and the app's files folder
+on Android). Each launch is a session; HTTP requests that are not file or media downloads are masked
+and saved, at most 10,000 of them, with bodies cut to 64 KB and their real sizes kept, for the
+retention window (7 days unless `configureSessionHistory` changes it). Listing sessions, deleting,
+replay, HAR export and turning a session into Response Modifier rules work the same way. The older
+stores (the iOS SwiftData store, which held requests unmasked, and Android's
+`debugswift-network-history.json`) are deleted on first launch. Saving stays behind the
+`.networkSessionPersistence` beta feature on iOS and on by default on Android, as before.
+
+Still kept per platform, to move next: the request thresholds.
 
 ## Data plumbing (done)
 
