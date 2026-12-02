@@ -62,12 +62,21 @@ public final class RequestThresholdTracker: @unchecked Sendable {
     private var requests: [Request] = []
     private var breachList: [Breach] = []
 
+    /// Seconds on `ContinuousClock`, which only moves forward and keeps counting while the device
+    /// sleeps (as Android's `elapsedRealtime` does), so a window can expire during sleep.
+    @Sendable public static func continuousSeconds() -> TimeInterval {
+        let elapsed = ContinuousClock.now - continuousStart
+        return Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18
+    }
+
+    private static let continuousStart = ContinuousClock.now
+
     /// - Parameters:
     ///   - now: The wall clock breaches are dated with.
     ///   - uptime: Seconds that only move forward, which the windows are measured in.
     public init(
         now: @escaping @Sendable () -> Date = Date.init,
-        uptime: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+        uptime: @escaping @Sendable () -> TimeInterval = RequestThresholdTracker.continuousSeconds
     ) {
         self.now = now
         self.uptime = uptime

@@ -308,13 +308,15 @@ public final class CustomHTTPProtocol: URLProtocol, @unchecked Sendable {
         let requestId = request.requestId
         let cachePolicy = getCachePolicy(value: request.cachePolicy.rawValue)
         let requestHeaderFields = request.allHTTPHeaderFields
+        // The body the request would have sent, as the normal report path keeps it.
+        let requestData = request.httpBody ?? request.httpBodyStream?.toData()
 
         // Process for DebugSwift tracking
         Task { @MainActor in
             let data = NetworkReportData(
                 url: url,
                 method: method,
-                requestData: nil,
+                requestData: requestData,
                 responseData: errorBody,
                 statusCode: "\(statusCode)",
                 mineType: contentType,

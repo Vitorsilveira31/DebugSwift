@@ -88,6 +88,12 @@ struct RequestThresholdTrackerTests {
         #expect(tracker.currentCount() == 20)
     }
 
+    @Test func theDefaultWindowClockMovesForward() async throws {
+        let first = RequestThresholdTracker.continuousSeconds()
+        try await Task.sleep(nanoseconds: 20_000_000)
+        #expect(RequestThresholdTracker.continuousSeconds() > first)
+    }
+
     @Test func settingTheDeviceClockDoesNotMoveTheWindow() {
         let clock = Clock()
         let tracker = tracker(clock) { $0.limit = 1; $0.shouldBlockRequests = true }
