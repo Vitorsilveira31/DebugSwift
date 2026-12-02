@@ -195,6 +195,7 @@ final class AgentDebugLogTests: XCTestCase {
         ))
 
         // Then — the event shows up in the NDJSON file
+        AgentDebugLog.shared.flush()
         let data = try Data(contentsOf: url)
         // JSONSerialization escapes forward slashes as \/, so search for
         // a substring without slashes.
@@ -228,6 +229,7 @@ final class AgentDebugLogTests: XCTestCase {
         // Given
         let url = withHostLogPath()
         AgentDebugLog.shared.record(kind: .event, location: "x", message: "y")
+        AgentDebugLog.shared.flush()
         XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
 
         // When
