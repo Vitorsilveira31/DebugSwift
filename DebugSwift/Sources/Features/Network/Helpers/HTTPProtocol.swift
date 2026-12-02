@@ -271,6 +271,9 @@ public final class CustomHTTPProtocol: URLProtocol, @unchecked Sendable {
         contentType: String = "application/json"
     ) {
         guard let url = request.url else { return }
+        // The body the request would have sent, as the normal report path keeps it. Read before the
+        // client hears anything: `stopLoading()` can run from a client callback and read the stream.
+        let requestData = request.httpBody ?? request.httpBodyStream?.toData()
         
         // Create a mock HTTP response with error status code
         let httpResponse = HTTPURLResponse(
@@ -308,8 +311,6 @@ public final class CustomHTTPProtocol: URLProtocol, @unchecked Sendable {
         let requestId = request.requestId
         let cachePolicy = getCachePolicy(value: request.cachePolicy.rawValue)
         let requestHeaderFields = request.allHTTPHeaderFields
-        // The body the request would have sent, as the normal report path keeps it.
-        let requestData = request.httpBody ?? request.httpBodyStream?.toData()
 
         // Process for DebugSwift tracking
         Task { @MainActor in
