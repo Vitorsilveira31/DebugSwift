@@ -125,8 +125,7 @@ final class AgentDebugLog: @unchecked Sendable {
     /// Resolves the active log path: `AGENT_DEBUG_LOG_PATH` env var when
     /// set and non-empty, otherwise `Documents/agent-debug.ndjson`.
     func currentLogPath() -> URL {
-        let env = ProcessInfo.processInfo.environment
-        if let path = env["AGENT_DEBUG_LOG_PATH"], !path.isEmpty {
+        if let path = Self.environment("AGENT_DEBUG_LOG_PATH"), !path.isEmpty {
             return URL(fileURLWithPath: path)
         }
         return documentsURL().appendingPathComponent(Self.defaultFileName)
@@ -143,7 +142,7 @@ final class AgentDebugLog: @unchecked Sendable {
     /// Human-readable description shown in the UI and copyable to an AI agent.
     var agentDescription: String {
         let path = currentLogPath().path
-        let sessionId = ProcessInfo.processInfo.environment["AGENT_DEBUG_SESSION_ID"] ?? "(none)"
+        let sessionId = Self.environment("AGENT_DEBUG_SESSION_ID") ?? "(none)"
         let bundleId = Bundle.main.bundleIdentifier ?? "(unknown)"
         return """
         DebugSwift Agent Debug Log
@@ -184,7 +183,15 @@ final class AgentDebugLog: @unchecked Sendable {
 
     // MARK: - Recording
 
-    /// Appends a single NDJSON line to the resolved log file.
+    /// One environment variable, read with `getenv`: `ProcessInfo.environment` copies the whole
+    /// environment on every call, which was most of the cost of a line.
+    static func environment(_ name: String) -> String? {
+        getenv(name).map { String(cString: $0) }
+    }
+
+    /// Appends a single NDJSON line to the resolved log file. Lines are written in batches on a
+    /// background queue; a crash line is written at once, with everything pending before it, since
+    /// the app may not live to write it later. `flush()` waits for the batches.
     func record(
         kind: Kind,
         location: String,
@@ -193,8 +200,7 @@ final class AgentDebugLog: @unchecked Sendable {
         hypothesisId: String = "",
         runId: String = "debugswift"
     ) {
-        let env = ProcessInfo.processInfo.environment
-        let sessionId = env["AGENT_DEBUG_SESSION_ID"] ?? ""
+        let sessionId = Self.environment("AGENT_DEBUG_SESSION_ID") ?? ""
         var payload: [String: Any] = [
             Field.sessionId: sessionId,
             Field.location: location,
@@ -217,7 +223,56 @@ final class AgentDebugLog: @unchecked Sendable {
 
         let url = currentLogPath()
 
-        appendLine(line, to: url)
+        if kind == .crash {
+            flush()
+            appendLine(line, to: url)
+            return
+        }
+        Self.enqueue(line, to: url)
+    }
+
+    /// Waits until every recorded line is in the file.
+    func flush() {
+        Self.writeQueue.sync { Self.drain() }
+    }
+
+    private static let writeQueue = DispatchQueue(label: "com.debugswift.agentdebuglog.write", qos: .utility)
+    private static let pendingLock = NSLock()
+    private nonisolated(unsafe) static var pending: [(url: URL, line: String)] = []
+    private nonisolated(unsafe) static var drainScheduled = false
+
+    /// Queues a line; one background pass writes everything queued by then.
+    private static func enqueue(_ line: String, to url: URL) {
+        pendingLock.lock()
+        pending.append((url, line))
+        let schedule = !drainScheduled
+        drainScheduled = true
+        pendingLock.unlock()
+        if schedule {
+            writeQueue.async { drain() }
+        }
+    }
+
+    /// Writes the queued lines, one append per file. Runs on `writeQueue`.
+    private static func drain() {
+        pendingLock.lock()
+        let batch = pending
+        pending.removeAll()
+        drainScheduled = false
+        pendingLock.unlock()
+        guard !batch.isEmpty else { return }
+        // Grouped in order: a path change between lines keeps each line in its own file.
+        var groups: [(url: URL, text: String)] = []
+        for item in batch {
+            if let last = groups.last, last.url == item.url {
+                groups[groups.count - 1].text += item.line
+            } else {
+                groups.append((item.url, item.line))
+            }
+        }
+        for group in groups {
+            shared.appendLine(group.text, to: group.url)
+        }
     }
 
     private static let writeLock = NSLock()
@@ -259,12 +314,14 @@ final class AgentDebugLog: @unchecked Sendable {
 
     /// Clears the log file.
     func clear() {
+        flush()
         let url = currentLogPath()
         try? FileManager.default.removeItem(at: url)
     }
 
     /// Reads the raw NDJSON contents.
     func contents() -> String {
+        flush()
         let url = currentLogPath()
         return (try? String(contentsOf: url, encoding: .utf8)) ?? ""
     }
@@ -276,6 +333,7 @@ final class AgentDebugLog: @unchecked Sendable {
     @MainActor
     @discardableResult
     func writeSnapshot() throws -> URL {
+        flush()
         let logPath = currentLogPath()
         let info = Bundle.main.infoDictionary ?? [:]
         let sanitizer = DebugSwift.Network.shared.sanitizer
@@ -309,7 +367,7 @@ final class AgentDebugLog: @unchecked Sendable {
             agentLog: AgentSnapshot.AgentLog(
                 path: logPath.path,
                 enabled: enabled,
-                sessionId: ProcessInfo.processInfo.environment["AGENT_DEBUG_SESSION_ID"] ?? ""
+                sessionId: Self.environment("AGENT_DEBUG_SESSION_ID") ?? ""
             )
         )
         let url = try snapshot.write(toDirectory: logPath.deletingLastPathComponent())
