@@ -196,7 +196,7 @@ public final class NetworkSessionHistory: @unchecked Sendable {
             if pendingWrites > 0 { scheduleWriteLocked() }
             opening += 1
         }
-        writeQueue.sync { writeIfBehind() }
+        writeQueue.sync { writeUntilCurrent() }
         let url = directory.appendingPathComponent(Self.fileName, isDirectory: false)
         let saved = (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(File.self, from: $0) }
         lock.withLock {
@@ -209,7 +209,8 @@ public final class NetworkSessionHistory: @unchecked Sendable {
             entries = (loaded + entries.filter { !loadedIDs.contains($0.id) })
                 .sorted { $0.startedAtMilliseconds < $1.startedAtMilliseconds }
             ids = Set(entries.map(\.id))
-            scheduleWriteLocked()
+            // Rewritten at once: what expired or was deleted must leave the file now.
+            scheduleWriteLocked(immediately: true)
         }
     }
 
@@ -223,7 +224,7 @@ public final class NetworkSessionHistory: @unchecked Sendable {
             }
             if let retentionDays {
                 retention = max(1, retentionDays)
-                if pruneLocked() { scheduleWriteLocked() }
+                if pruneLocked() { scheduleWriteLocked(immediately: true) }
             }
             if let batchSize { batch = max(1, batchSize) }
         }
@@ -453,7 +454,7 @@ public final class NetworkSessionHistory: @unchecked Sendable {
     /// Waits until every scheduled write has reached the file.
     public func flush() {
         lock.withLock { if pendingWrites > 0 { scheduleWriteLocked() } }
-        writeQueue.sync { writeIfBehind() }
+        writeQueue.sync { writeUntilCurrent() }
     }
 
     /// A saved request and whether its body was kept only in part, so replaying it would send part
@@ -583,6 +584,15 @@ public final class NetworkSessionHistory: @unchecked Sendable {
                 return
             }
             writeQueue.asyncAfter(deadline: .now() + minimumWriteInterval) { [weak self] in self?.drainWrites() }
+        }
+    }
+
+    /// Runs on `writeQueue`: writes until the file has the latest entries, so a change made during a
+    /// write is on disk too when `flush` or `open` returns. Stops at a failed write.
+    private func writeUntilCurrent() {
+        for _ in 0 ..< 5 {
+            let behind = lock.withLock { writtenGeneration != generation && fileURL != nil }
+            guard behind, writeIfBehind() else { return }
         }
     }
 
