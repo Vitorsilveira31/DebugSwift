@@ -129,9 +129,19 @@ public final class CustomHTTPProtocol: URLProtocol, @unchecked Sendable {
 
         URLProtocol.setProperty(true, forKey: CustomHTTPProtocol.requestProperty, in: newRequest)
         
-        // Track request for threshold monitoring
-        if let url = request.url {
-            NetworkThresholdTracker.shared.trackRequest(url: url)
+        // Request threshold: with blocking on, a request past its limit is answered with a 403 and
+        // not sent, as on Android. Decided and counted in one step; the request is counted either way.
+        // A URL the host's ignoredURLs/onlyURLs leave out is neither counted nor blocked, as on Android.
+        if let url = request.url, HttpDatasource.shared.passesURLFilters(url) {
+            if NetworkThresholdTracker.shared.admitRequest(url: url) {
+                injectHTTPError(
+                    statusCode: 403,
+                    for: request,
+                    body: Data("Blocked by DebugSwift network rules.".utf8),
+                    contentType: "text/plain"
+                )
+                return
+            }
         }
 
         if let cache = URLCache.customHttp.validCache(for: request) {
@@ -252,19 +262,30 @@ public final class CustomHTTPProtocol: URLProtocol, @unchecked Sendable {
         return selectionBox.get()
     }
     
-    private func injectHTTPError(statusCode: Int, for request: URLRequest) {
+    /// Answers the request with `statusCode` without sending it: the injected-error JSON body, or
+    /// `body` when one is given.
+    private func injectHTTPError(
+        statusCode: Int,
+        for request: URLRequest,
+        body: Data? = nil,
+        contentType: String = "application/json"
+    ) {
         guard let url = request.url else { return }
+        // The body the request would have sent, when it is in memory. A stream-backed body (a file
+        // upload) isn't read: the request isn't sent, and reading it here would buffer it whole and
+        // compete with `stopLoading()` for the same stream.
+        let requestData = request.httpBody
         
         // Create a mock HTTP response with error status code
         let httpResponse = HTTPURLResponse(
             url: url,
             statusCode: statusCode,
             httpVersion: "HTTP/1.1",
-            headerFields: ["Content-Type": "application/json"]
+            headerFields: ["Content-Type": contentType]
         )
         
         // Create error response body
-        let errorBody = """
+        let errorBody = body ?? """
         {
             "error": "Injected HTTP Error",
             "statusCode": \(statusCode),
@@ -297,15 +318,15 @@ public final class CustomHTTPProtocol: URLProtocol, @unchecked Sendable {
             let data = NetworkReportData(
                 url: url,
                 method: method,
-                requestData: nil,
+                requestData: requestData,
                 responseData: errorBody,
                 statusCode: "\(statusCode)",
-                mineType: "application/json",
+                mineType: contentType,
                 startTime: capturedStartTime,
                 endTime: Date(),
                 error: nil,
                 requestHeaderFields: requestHeaderFields,
-                responseHeaderFields: ["Content-Type": "application/json"],
+                responseHeaderFields: ["Content-Type": contentType],
                 requestId: requestId,
                 cachePolicy: cachePolicy
             )
@@ -431,6 +452,10 @@ public final class CustomHTTPProtocol: URLProtocol, @unchecked Sendable {
         session?.invalidateAndCancel()
         session = nil
 
+        // A request already reported (answered locally, as a blocked one is) needs nothing more,
+        // so its upload stream isn't read.
+        guard markReportedIfNeeded() else { return }
+
         let url = request.url
         let method = request.httpMethod
         let requestData = request.httpBody ?? request.httpBodyStream?.toData()
@@ -444,8 +469,6 @@ public final class CustomHTTPProtocol: URLProtocol, @unchecked Sendable {
         let requestId = request.requestId
         let cachePolicy = getCachePolicy(value: request.cachePolicy.rawValue)
         let matchedResponseModifier = matchedRewriteRule != nil
-
-        guard markReportedIfNeeded() else { return }
 
         Task { @MainActor in
             guard NetworkHelper.shared.isNetworkEnable else {

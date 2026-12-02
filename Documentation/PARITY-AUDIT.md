@@ -125,7 +125,7 @@ and forwarded loads.
 Before the fix, injection rules were applied only by the OkHttp interceptor; on iOS a URL protocol
 applies them to every session.
 
-## One request list (in progress)
+## Network data in DebugSwiftCore (done)
 
 The live request list is DebugSwiftCore's `NetworkCaptureStore` on both platforms. iOS turns each
 captured `HttpModel` into a `NetworkInspectorRequest` row and stores it there; Android stores the
@@ -146,7 +146,14 @@ stores (the iOS SwiftData store, which held requests unmasked, and Android's
 `debugswift-network-history.json`) are deleted on first launch. Saving stays behind the
 `.networkSessionPersistence` beta feature on iOS and on by default on Android, as before.
 
-Still kept per platform, to move next: the request thresholds.
+Request thresholds are DebugSwiftCore's `RequestThresholdTracker` on both platforms: the global and
+per-endpoint limits, their windows, the endpoint name (the URL's first two non-blank path components,
+else its host), the breaches (the newest 1,000), blocking and the exported log. Android shows Core's
+Request Threshold screen text; the iOS panel formats the same tracker's snapshot itself. Each platform keeps saving the settings where it did (UserDefaults on iOS, SharedPreferences on
+Android). With blocking on, a request past its limit is answered with a 403 and not sent, now on iOS
+as well as Android; iOS had the setting but never blocked.
+
+The network data (live list, Session History, thresholds) is now kept once, in DebugSwiftCore.
 
 ## Data plumbing (done)
 

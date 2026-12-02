@@ -5,16 +5,16 @@
 //  Created by DebugSwift on 03/06/25.
 //
 
+import DebugSwiftCore
 import Foundation
 import UIKit
 
-/// Tracks network requests and manages threshold limits
+/// iOS side of DebugSwiftCore's `RequestThresholdTracker`, which Android uses too: it saves the
+/// settings in `UserDefaults` and reports a breach in the app (notification, floating button, log).
 public final class NetworkThresholdTracker: @unchecked Sendable {
     static let shared = NetworkThresholdTracker()
-    
-    // MARK: - Properties
-    
-    /// UserDefaults keys
+
+    /// UserDefaults keys, as earlier versions saved them.
     private enum UserDefaultsKeys {
         static let isEnabled = "DebugSwift.NetworkThreshold.isEnabled"
         static let limit = "DebugSwift.NetworkThreshold.limit"
@@ -24,24 +24,17 @@ public final class NetworkThresholdTracker: @unchecked Sendable {
         static let alertMessage = "DebugSwift.NetworkThreshold.alertMessage"
         static let endpointThresholds = "DebugSwift.NetworkThreshold.endpointThresholds"
     }
-    
-    /// Request threshold configuration
+
+    /// Request threshold configuration, as the settings screen and `DebugSwift.Network` read it.
     struct ThresholdConfig: Codable {
         var limit: Int = 1000
-        var timeWindow: TimeInterval = 60.0 // Default: 1 minute
+        var timeWindow: TimeInterval = 60.0
         var isEnabled: Bool = false
         var shouldBlockRequests: Bool = false
-        var alertEmoji: String = "⚠️"
-        var alertMessage: String = "Request limit exceeded!"
+        var alertEmoji: String = RequestThresholdTracker.defaultAlertEmoji
+        var alertMessage: String = RequestThresholdTracker.defaultAlertMessage
     }
-    
-    /// Request tracking entry
-    struct RequestEntry {
-        let url: URL
-        let timestamp: Date
-        let endpoint: String
-    }
-    
+
     /// Threshold breach record
     public struct ThresholdBreach: Sendable {
         public let timestamp: Date
@@ -50,308 +43,163 @@ public final class NetworkThresholdTracker: @unchecked Sendable {
         public let endpoint: String?
         public let message: String
     }
-    
-    private var config = ThresholdConfig()
-    private var requestHistory = [RequestEntry]()
-    private var breachHistory = [ThresholdBreach]()
-    private var endpointThresholds = [String: ThresholdConfig]()
-    private let queue = DispatchQueue(label: "com.debugswift.network.threshold", attributes: .concurrent)
+
+    private let core: RequestThresholdTracker
     private let userDefaults = UserDefaults.standard
-    
-    private init() {
-        loadConfiguration()
+    /// Holds a change and its save together, so a slower caller can't save older settings last.
+    private let saveLock = NSLock()
+
+    private init(core: RequestThresholdTracker = .shared) {
+        self.core = core
+        core.load(loadSettings())
     }
-    
-    // MARK: - Public Methods
-    
-    /// Set the global request threshold
+
+    // MARK: - Settings
+
     func setThreshold(_ limit: Int, timeWindow: TimeInterval = 60.0) {
-        queue.async(flags: .barrier) {
-            self.config.limit = limit
-            self.config.timeWindow = timeWindow
-            self.saveConfiguration()
-        }
+        change { $0.limit = limit; $0.timeWindow = timeWindow }
     }
-    
-    /// Enable or disable request tracking
+
     func setTrackingEnabled(_ enabled: Bool) {
-        queue.async(flags: .barrier) {
-            self.config.isEnabled = enabled
-            if !enabled {
-                self.requestHistory.removeAll()
-            }
-            self.saveConfiguration()
-        }
+        change { $0.isEnabled = enabled }
     }
-    
-    /// Configure alert settings
+
     func configureAlert(emoji: String, message: String) {
-        queue.async(flags: .barrier) {
-            self.config.alertEmoji = emoji
-            self.config.alertMessage = message
-            self.saveConfiguration()
-        }
+        change { $0.alertEmoji = emoji; $0.alertMessage = message }
     }
-    
-    /// Set threshold for specific endpoint
+
     func setEndpointThreshold(_ endpoint: String, limit: Int, timeWindow: TimeInterval = 60.0) {
-        queue.async(flags: .barrier) {
-            var endpointConfig = ThresholdConfig()
-            endpointConfig.limit = limit
-            endpointConfig.timeWindow = timeWindow
-            endpointConfig.isEnabled = true
-            self.endpointThresholds[endpoint] = endpointConfig
-            self.saveConfiguration()
-        }
+        change { $0.endpointLimits[endpoint] = .init(limit: limit, timeWindow: timeWindow) }
     }
-    
-    /// Track a network request
-    func trackRequest(url: URL) {
-        guard config.isEnabled else { return }
-        
-        let endpoint = extractEndpoint(from: url)
-        let entry = RequestEntry(url: url, timestamp: Date(), endpoint: endpoint)
-        
-        queue.async(flags: .barrier) {
-            self.requestHistory.append(entry)
-            self.cleanupOldRequests()
-            self.checkThreshold(for: endpoint)
-        }
-    }
-    
-    /// Get current request count
-    func getCurrentRequestCount(endpoint: String? = nil) -> Int {
-        queue.sync {
-            let now = Date()
-            let timeWindow = endpoint.flatMap { endpointThresholds[$0]?.timeWindow } ?? config.timeWindow
-            
-            return requestHistory.filter { entry in
-                let isWithinWindow = now.timeIntervalSince(entry.timestamp) <= timeWindow
-                let matchesEndpoint = endpoint == nil || entry.endpoint == endpoint
-                return isWithinWindow && matchesEndpoint
-            }.count
-        }
-    }
-    
-    /// Get breach history
-    func getBreachHistory() -> [ThresholdBreach] {
-        queue.sync {
-            return breachHistory
-        }
-    }
-    
-    /// Clear request history
-    func clearHistory() {
-        queue.async(flags: .barrier) {
-            self.requestHistory.removeAll()
-            self.breachHistory.removeAll()
-        }
-    }
-    
-    /// Check if requests should be blocked
-    func shouldBlockRequest(url: URL) -> Bool {
-        guard config.isEnabled && config.shouldBlockRequests else { return false }
-        
-        let endpoint = extractEndpoint(from: url)
-        let currentCount = getCurrentRequestCount(endpoint: endpoint)
-        let threshold = endpointThresholds[endpoint]?.limit ?? config.limit
-        
-        return currentCount >= threshold
-    }
-    
-    /// Enable/disable request blocking when threshold is exceeded
+
     func setRequestBlocking(_ enabled: Bool) {
-        queue.async(flags: .barrier) {
-            self.config.shouldBlockRequests = enabled
-            self.saveConfiguration()
-        }
+        change { $0.shouldBlockRequests = enabled }
     }
-    
-    /// Get detailed logs
-    func getDetailedLogs() -> String {
-        queue.sync {
-            var logs = "=== Network Request Threshold Logs ===\n\n"
-            
-            logs += "Configuration:\n"
-            logs += "- Global Threshold: \(config.limit) requests per \(config.timeWindow)s\n"
-            logs += "- Tracking Enabled: \(config.isEnabled)\n"
-            logs += "- Request Blocking: \(config.shouldBlockRequests)\n\n"
-            
-            logs += "Endpoint Thresholds:\n"
-            for (endpoint, config) in endpointThresholds {
-                logs += "- \(endpoint): \(config.limit) per \(config.timeWindow)s\n"
-            }
-            logs += "\n"
-            
-            // Calculate current count directly to avoid deadlock
-            let now = Date()
-            let currentCount = requestHistory.filter { entry in
-                now.timeIntervalSince(entry.timestamp) <= config.timeWindow
-            }.count
-            
-            logs += "Current Request Count: \(currentCount)\n\n"
-            
-            logs += "Breach History:\n"
-            for breach in breachHistory.suffix(10) {
-                logs += "- \(breach.timestamp.formatted()): \(breach.message)\n"
-            }
-            
-            return logs
-        }
-    }
-    
-    // MARK: - Public Accessors
-    
-    /// Get current configuration
-    func getConfig() -> ThresholdConfig {
-        queue.sync { self.config }
-    }
-    
-    /// Get endpoint thresholds
-    func getEndpointThresholds() -> [String: ThresholdConfig] {
-        queue.sync { self.endpointThresholds }
-    }
-    
-    /// Remove threshold for specific endpoint
+
     func removeEndpointThreshold(_ endpoint: String) {
-        queue.async(flags: .barrier) {
-            self.endpointThresholds.removeValue(forKey: endpoint)
-            self.saveConfiguration()
-        }
+        change { $0.endpointLimits.removeValue(forKey: endpoint) }
     }
-    
-    /// Clear all endpoint thresholds
+
     func clearEndpointThresholds() {
-        queue.async(flags: .barrier) {
-            self.endpointThresholds.removeAll()
-            self.saveConfiguration()
+        change { $0.endpointLimits.removeAll() }
+    }
+
+    func getConfig() -> ThresholdConfig {
+        let settings = core.settings
+        return ThresholdConfig(
+            limit: settings.limit,
+            timeWindow: settings.timeWindow,
+            isEnabled: settings.isEnabled,
+            shouldBlockRequests: settings.shouldBlockRequests,
+            alertEmoji: settings.alertEmoji,
+            alertMessage: settings.alertMessage
+        )
+    }
+
+    func getEndpointThresholds() -> [String: ThresholdConfig] {
+        core.settings.endpointLimits.mapValues { limit in
+            ThresholdConfig(limit: limit.limit, timeWindow: limit.timeWindow, isEnabled: true)
         }
     }
-    
-    // MARK: - Private Methods
-    
-    private func cleanupOldRequests() {
-        let now = Date()
-        requestHistory.removeAll { entry in
-            now.timeIntervalSince(entry.timestamp) > max(config.timeWindow, 300) // Keep max 5 minutes
-        }
+
+    // MARK: - Requests
+
+    /// Counts a request; a breach is reported in the app.
+    func trackRequest(url: URL) {
+        guard let breach = core.track(url: url.absoluteString) else { return }
+        triggerAlert(breach)
     }
-    
-    private func checkThreshold(for endpoint: String?) {
-        // Calculate count directly without queue.sync to avoid deadlock
-        let now = Date()
-        let timeWindow = endpoint.flatMap { endpointThresholds[$0]?.timeWindow } ?? config.timeWindow
-        
-        let currentCount = requestHistory.filter { entry in
-            let isWithinWindow = now.timeIntervalSince(entry.timestamp) <= timeWindow
-            let matchesEndpoint = endpoint == nil || entry.endpoint == endpoint
-            return isWithinWindow && matchesEndpoint
-        }.count
-        
-        let threshold = endpoint.flatMap { endpointThresholds[$0]?.limit } ?? config.limit
-        let alertConfig = endpoint.flatMap { endpointThresholds[$0] } ?? config
-        
-        if currentCount > threshold {
-            let breach = ThresholdBreach(
-                timestamp: Date(),
-                requestCount: currentCount,
-                threshold: threshold,
-                endpoint: endpoint,
-                message: "\(alertConfig.alertEmoji) \(alertConfig.alertMessage) (\(currentCount)/\(threshold))"
+
+    /// Decides whether to block a request and counts it in one step, so concurrent requests can't
+    /// all get under the limit. A breach is reported in the app.
+    func admitRequest(url: URL) -> Bool {
+        let (blocked, breach) = core.admit(url: url.absoluteString)
+        if let breach { triggerAlert(breach) }
+        return blocked
+    }
+
+    /// Whether blocking is on and this request's limit is already reached. Ask before `trackRequest`.
+    func shouldBlockRequest(url: URL) -> Bool {
+        core.shouldBlock(url: url.absoluteString)
+    }
+
+    func getCurrentRequestCount(endpoint: String? = nil) -> Int {
+        core.currentCount(endpoint: endpoint)
+    }
+
+    func getBreachHistory() -> [ThresholdBreach] {
+        core.breaches().map {
+            ThresholdBreach(
+                timestamp: $0.timestamp,
+                requestCount: $0.requestCount,
+                threshold: $0.threshold,
+                endpoint: $0.endpoint,
+                message: $0.message
             )
-            
-            breachHistory.append(breach)
-            triggerAlert(breach)
         }
     }
-    
-    private func triggerAlert(_ breach: ThresholdBreach) {
-        // Extract values before async block to avoid data race
-        let timestamp = breach.timestamp
-        let requestCount = breach.requestCount 
-        let threshold = breach.threshold
-        let endpoint = breach.endpoint ?? ""
+
+    func clearHistory() {
+        core.clearHistory()
+    }
+
+    func getDetailedLogs() -> String {
+        core.logs()
+    }
+
+    // MARK: - Private
+
+    private func change(_ edit: (inout RequestThresholdTracker.Settings) -> Void) {
+        saveLock.withLock {
+            core.update(edit)
+            saveSettings(core.settings)
+        }
+    }
+
+    private func triggerAlert(_ breach: RequestThresholdTracker.Breach) {
+        let info: [String: Any] = [
+            "timestamp": breach.timestamp,
+            "requestCount": breach.requestCount,
+            "threshold": breach.threshold,
+            "endpoint": breach.endpoint ?? "",
+            "message": breach.message
+        ]
         let message = breach.message
-        
-        // Send notification for UI update
+        nonisolated(unsafe) let userInfo = info
         DispatchQueue.main.async {
-            let breachInfo: [String: Any] = [
-                "timestamp": timestamp,
-                "requestCount": requestCount,
-                "threshold": threshold,
-                "endpoint": endpoint,
-                "message": message
-            ]
-            
-            NotificationCenter.default.post(
-                name: .networkThresholdExceeded,
-                object: nil,
-                userInfo: breachInfo
-            )
-            
-            // Animate floating button
+            NotificationCenter.default.post(name: .networkThresholdExceeded, object: nil, userInfo: userInfo)
             FloatViewManager.animate(success: false)
-            
-            // Log to console
             Debug.print("🚨 Network Threshold Alert: \(message)")
         }
     }
-    
-    private func extractEndpoint(from url: URL) -> String {
-        // Extract meaningful endpoint from URL
-        let components = url.pathComponents.filter { $0 != "/" }
-        if components.isEmpty {
-            return url.host ?? "unknown"
+
+    private func loadSettings() -> RequestThresholdTracker.Settings {
+        var settings = RequestThresholdTracker.Settings()
+        if let limit = userDefaults.object(forKey: UserDefaultsKeys.limit) as? Int { settings.limit = limit }
+        if let window = userDefaults.object(forKey: UserDefaultsKeys.timeWindow) as? TimeInterval { settings.timeWindow = window }
+        if let enabled = userDefaults.object(forKey: UserDefaultsKeys.isEnabled) as? Bool { settings.isEnabled = enabled }
+        if let block = userDefaults.object(forKey: UserDefaultsKeys.shouldBlockRequests) as? Bool { settings.shouldBlockRequests = block }
+        if let emoji = userDefaults.string(forKey: UserDefaultsKeys.alertEmoji) { settings.alertEmoji = emoji }
+        if let message = userDefaults.string(forKey: UserDefaultsKeys.alertMessage) { settings.alertMessage = message }
+        if let data = userDefaults.data(forKey: UserDefaultsKeys.endpointThresholds),
+           let saved = try? JSONDecoder().decode([String: ThresholdConfig].self, from: data) {
+            settings.endpointLimits = saved.mapValues { .init(limit: $0.limit, timeWindow: $0.timeWindow) }
         }
-        
-        // Return first two path components for endpoint identification
-        return components.prefix(2).joined(separator: "/")
+        return settings
     }
-    
-    // MARK: - Private Methods - Configuration Persistence
-    
-    private func loadConfiguration() {
-        queue.async(flags: .barrier) {
-            // Load main config
-            if let savedLimit = self.userDefaults.object(forKey: UserDefaultsKeys.limit) as? Int {
-                self.config.limit = savedLimit
-            }
-            if let savedTimeWindow = self.userDefaults.object(forKey: UserDefaultsKeys.timeWindow) as? TimeInterval {
-                self.config.timeWindow = savedTimeWindow
-            }
-            if let savedIsEnabled = self.userDefaults.object(forKey: UserDefaultsKeys.isEnabled) as? Bool {
-                self.config.isEnabled = savedIsEnabled
-            }
-            if let savedShouldBlock = self.userDefaults.object(forKey: UserDefaultsKeys.shouldBlockRequests) as? Bool {
-                self.config.shouldBlockRequests = savedShouldBlock
-            }
-            if let savedEmoji = self.userDefaults.string(forKey: UserDefaultsKeys.alertEmoji) {
-                self.config.alertEmoji = savedEmoji
-            }
-            if let savedMessage = self.userDefaults.string(forKey: UserDefaultsKeys.alertMessage) {
-                self.config.alertMessage = savedMessage
-            }
-            
-            // Load endpoint thresholds
-            if let data = self.userDefaults.data(forKey: UserDefaultsKeys.endpointThresholds),
-               let decoded = try? JSONDecoder().decode([String: ThresholdConfig].self, from: data) {
-                self.endpointThresholds = decoded
-            }
+
+    private func saveSettings(_ settings: RequestThresholdTracker.Settings) {
+        userDefaults.set(settings.limit, forKey: UserDefaultsKeys.limit)
+        userDefaults.set(settings.timeWindow, forKey: UserDefaultsKeys.timeWindow)
+        userDefaults.set(settings.isEnabled, forKey: UserDefaultsKeys.isEnabled)
+        userDefaults.set(settings.shouldBlockRequests, forKey: UserDefaultsKeys.shouldBlockRequests)
+        userDefaults.set(settings.alertEmoji, forKey: UserDefaultsKeys.alertEmoji)
+        userDefaults.set(settings.alertMessage, forKey: UserDefaultsKeys.alertMessage)
+        let endpoints = settings.endpointLimits.mapValues {
+            ThresholdConfig(limit: $0.limit, timeWindow: $0.timeWindow, isEnabled: true)
         }
-    }
-    
-    private func saveConfiguration() {
-        // Save main config
-        userDefaults.set(config.limit, forKey: UserDefaultsKeys.limit)
-        userDefaults.set(config.timeWindow, forKey: UserDefaultsKeys.timeWindow)
-        userDefaults.set(config.isEnabled, forKey: UserDefaultsKeys.isEnabled)
-        userDefaults.set(config.shouldBlockRequests, forKey: UserDefaultsKeys.shouldBlockRequests)
-        userDefaults.set(config.alertEmoji, forKey: UserDefaultsKeys.alertEmoji)
-        userDefaults.set(config.alertMessage, forKey: UserDefaultsKeys.alertMessage)
-        
-        // Save endpoint thresholds
-        if let encoded = try? JSONEncoder().encode(endpointThresholds) {
-            userDefaults.set(encoded, forKey: UserDefaultsKeys.endpointThresholds)
+        if let data = try? JSONEncoder().encode(endpoints) {
+            userDefaults.set(data, forKey: UserDefaultsKeys.endpointThresholds)
         }
     }
 }
@@ -361,4 +209,4 @@ public final class NetworkThresholdTracker: @unchecked Sendable {
 extension Notification.Name {
     static let networkThresholdExceeded = Notification.Name("networkThresholdExceeded_DebugSwift")
     static let networkThresholdUpdated = Notification.Name("networkThresholdUpdated_DebugSwift")
-} 
+}
