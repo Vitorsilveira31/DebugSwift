@@ -122,14 +122,20 @@ struct NetworkSessionHistoryTests {
     }
 
     @Test func writingLeavesOutRequestsThatExpiredSinceTheyWereAdded() async throws {
-        final class Clock: @unchecked Sendable { var milliseconds: Int64 = 30 * 86_400_000 }
+        // The writer reads the clock on its own queue, so reads and the advance share a lock.
+        final class Clock: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value: Int64 = 30 * 86_400_000
+            var milliseconds: Int64 { lock.withLock { value } }
+            func advance(by milliseconds: Int64) { lock.withLock { value += milliseconds } }
+        }
         let clock = Clock()
         let folder = directory()
         let history = NetworkSessionHistory(now: { Date(timeIntervalSince1970: Double(clock.milliseconds) / 1_000) })
         history.configure(isEnabled: true, retentionDays: 1, batchSize: 1)
         history.open(directory: folder)
         history.add(request("first", at: clock.milliseconds))
-        clock.milliseconds += 2 * Self.day
+        clock.advance(by: 2 * Self.day)
         history.add(request("second", at: clock.milliseconds))
         history.flush()
 
