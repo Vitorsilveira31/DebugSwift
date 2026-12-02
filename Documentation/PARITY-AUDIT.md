@@ -22,8 +22,8 @@ loads and renders; it does not say each button does what the iOS one does.
 | --- | --- | --- | --- | --- | --- |
 | Network | 9 | 9 | 9 | 0 | none known |
 | Performance | 11 | 11 | 11 | 0 | none known; the rates on the Disk screen are process wide |
-| Interface | 9 | 10 | 10 | 0 | none known; the 3D view debugger opens from View Hierarchy |
-| Resources | 9 | 10 | 10 | 0 | the Realm browser shows only what the host registers, since Realm lives on the JVM |
+| Interface | 9 | 10 | 10 | 0 | none known; the shared 3D view and measurement screens open from View Hierarchy and Measurement on both platforms |
+| Resources | 10 | 10 | 10 | 0 | none known; the Realm browser lists `.realm` files and what the host registers |
 | App | 13 | 13 | 13 | 0 | none known |
 
 Android has 53 entries and every one has a dedicated screen.
@@ -75,7 +75,9 @@ fixed when the session is created. A protocol registered only with
 `URLProtocol.registerClass(_:)` doesn't answer captured requests: corelibs keeps that registry
 internal, so DebugSwift can't consult it, and Foundation's built-in protocols send the request
 instead. List such a protocol in the session's `protocolClasses` to keep it. Swift `URLSessionWebSocketTask` sockets are
-not captured on Android; OkHttp sockets wrapped in `DebugSwiftWebSocketListener` are.
+captured on Android when the app drives them through `DebugSwift.WebSocket.Connection` (on iOS the same
+type only forwards, since every socket is captured there); OkHttp sockets wrapped in
+`DebugSwiftWebSocketListener` are captured too.
 `Example/Android/CaptureCheck/run.sh` checks this capture against corelibs on a device or emulator:
 host protocols, downloads, timeouts, masking of large bodies, rewrites, and stops during injected
 and forwarded loads.
@@ -97,7 +99,7 @@ and forwarded loads.
   history with per-entry actions), and the registration token with a copy button; the host app
   reports its Firebase token to it.
 - Installed libraries from the process maps and from the APK, the agent debug log with capture on and
-  off and the newest entries, and the Realm browser for what the host registers.
+  off and the newest entries, and the Realm browser for `.realm` files and what the host registers.
 - Floating debug button: a draggable button over the app that opens the panel. The setting and the
   position are remembered, and taps on it are kept out of the recorded gestures.
 - Interface: a window tree with Android views and Compose semantics (text, description, test tag,
@@ -134,7 +136,7 @@ rows its OkHttp, WebView and Foundation capture build, through the `store.*` ope
 cURL, the request log, the agent snapshot and the floating button's count read that one list, so
 both platforms filter, cap and export it with the same rules: a GraphQL row is one whose request
 body carries an operation, and WebView rows past their limit go first, never pushing out an HTTP
-row. Android keeps 500 rows and iOS 10,000.
+row. Both platforms keep 1,000 rows.
 
 Session History is DebugSwiftCore's `NetworkSessionHistory` on both platforms, one JSON file
 (`debugswift-session-history.json`, in Application Support/DebugSwift on iOS and the app's files folder
@@ -143,13 +145,14 @@ and saved, at most 10,000 of them, with bodies cut to 64 KB and their real sizes
 retention window (7 days unless `configureSessionHistory` changes it). Listing sessions, deleting,
 replay, HAR export and turning a session into Response Modifier rules work the same way. The older
 stores (the iOS SwiftData store, which held requests unmasked, and Android's
-`debugswift-network-history.json`) are deleted on first launch. Saving stays behind the
-`.networkSessionPersistence` beta feature on iOS and on by default on Android, as before.
+`debugswift-network-history.json`) are deleted on first launch. Saving is behind the
+`.networkSessionPersistence` beta feature on both platforms, and the Session History entry is hidden
+while it is off.
 
 Request thresholds are DebugSwiftCore's `RequestThresholdTracker` on both platforms: the global and
 per-endpoint limits, their windows, the endpoint name (the URL's first two non-blank path components,
-else its host), the breaches (the newest 1,000), blocking and the exported log. Android shows Core's
-Request Threshold screen text; the iOS panel formats the same tracker's snapshot itself. Each platform keeps saving the settings where it did (UserDefaults on iOS, SharedPreferences on
+else its host), the breaches (the newest 1,000), blocking and the exported log. Both platforms show Core's
+Request Threshold screen text. Each platform keeps saving the settings where it did (UserDefaults on iOS, SharedPreferences on
 Android). With blocking on, a request past its limit is answered with a 403 and not sent, now on iOS
 as well as Android; iOS had the setting but never blocked.
 
@@ -169,7 +172,7 @@ one and can be retired.
 | Feature | Rating | Remaining work |
 | --- | --- | --- |
 | http, graphql, har_export, webview_network, network_encryption | Dedicated | feed Swift records (above) |
-| websocket | Dedicated | none beyond OkHttp-only capture |
+| websocket | Dedicated | Swift sockets are captured through `DebugSwift.WebSocket.Connection` |
 | network_injection | Dedicated | apply rules to Swift requests |
 | network_thresholds | Dedicated | count Swift requests |
 | network_history | Dedicated | persist Swift records |
@@ -207,7 +210,7 @@ one and can be retired.
 | preferences, persistent_data | Dedicated | every preference store, with edit, add and delete; the combined screen links to the Keystore |
 | keychain (Keystore) | Dedicated | aliases with algorithm, size and hardware backing; key material is never read |
 | sqlite, core_data (Room), swift_data (object store) | Dedicated | databases, tables, paged rows and a SQL console |
-| realm | Dedicated | shows what the host registers with `DebugSwiftRealmRegistry`; Realm lives on the JVM |
+| realm | Dedicated | `.realm` files in the app's folders, and what the host registers with `DebugSwift.Resources.shared.registerRealm(named:snapshot:)` (or `DebugSwiftRealmRegistry`); the same screen on iOS |
 | cookies | Dedicated | grouped by the domains the app's WebViews reported |
 
 ### App (all dedicated)
@@ -235,6 +238,6 @@ one and can be retired.
 ## Order of work
 
 All of it is done: Swift network traffic, Resources, App, Performance, Interface, the floating
-button, the 3D view debugger and the public API. What remains is what the table notes call out: the
-Realm browser depends on the host registering its databases, and Swift WebSocket tasks are not
-captured on Android.
+button, the 3D view debugger and the public API. The 3D view, measurement, Realm browser, Session
+History setting, request cap and threshold text are now the same screens and rules on iOS and Android.
+Swift WebSocket tasks on Android are captured when they go through `DebugSwift.WebSocket.Connection`.

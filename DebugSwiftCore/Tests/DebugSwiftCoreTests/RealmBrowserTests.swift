@@ -23,7 +23,9 @@ struct RealmBrowserTests {
 
         #expect(files.map(\.name) == ["Other.REALM", "default.realm"])
         #expect(files.map(\.size) == [4, 10])
-        #expect(files.first?.path == nested.appendingPathComponent("Other.REALM").path)
+        // The temporary folder can sit behind a symlink (/var is /private/var on macOS).
+        let expected = nested.appendingPathComponent("Other.REALM").resolvingSymlinksInPath().path
+        #expect(files.first.map { URL(fileURLWithPath: $0.path).resolvingSymlinksInPath().path } == expected)
     }
 
     @Test func skipsMissingFoldersAndListsARepeatedFileOnce() throws {

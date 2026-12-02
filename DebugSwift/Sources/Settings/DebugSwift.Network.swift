@@ -8,7 +8,6 @@
 import DebugSwiftCore
 import UIKit
 import CoreData
-import DebugSwiftCore
 #if canImport(SwiftData)
 import SwiftData
 #endif
