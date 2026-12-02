@@ -7,12 +7,17 @@ struct RequestThresholdTrackerTests {
     final class Clock: @unchecked Sendable {
         private let lock = NSLock()
         private var seconds: TimeInterval = 1_000_000
-        var date: Date { lock.withLock { Date(timeIntervalSince1970: seconds) } }
-        func advance(_ by: TimeInterval) { lock.withLock { seconds += by } }
+        private var wall: TimeInterval = 1_000_000
+        var date: Date { lock.withLock { Date(timeIntervalSince1970: wall) } }
+        var uptime: TimeInterval { lock.withLock { seconds } }
+        /// Time passing: both clocks move.
+        func advance(_ by: TimeInterval) { lock.withLock { seconds += by; wall += by } }
+        /// The device's clock being set: only the wall clock moves.
+        func setWallClock(by: TimeInterval) { lock.withLock { wall += by } }
     }
 
     private func tracker(_ clock: Clock, _ change: (inout RequestThresholdTracker.Settings) -> Void) -> RequestThresholdTracker {
-        let tracker = RequestThresholdTracker(now: { clock.date })
+        let tracker = RequestThresholdTracker(now: { clock.date }, uptime: { clock.uptime })
         tracker.update { settings in
             settings.isEnabled = true
             change(&settings)
@@ -81,6 +86,16 @@ struct RequestThresholdTrackerTests {
         }
         #expect(blocked == 19)
         #expect(tracker.currentCount() == 20)
+    }
+
+    @Test func settingTheDeviceClockDoesNotMoveTheWindow() {
+        let clock = Clock()
+        let tracker = tracker(clock) { $0.limit = 1; $0.shouldBlockRequests = true }
+        tracker.track(url: "https://a.test/a")
+        clock.setWallClock(by: -3_600)
+        #expect(tracker.shouldBlock(url: "https://a.test/a"))
+        clock.advance(61)
+        #expect(!tracker.shouldBlock(url: "https://a.test/a"))
     }
 
     @Test func turningTrackingOffForgetsTheCountButClearingKeepsTheSettings() {

@@ -48,18 +48,29 @@ public final class RequestThresholdTracker: @unchecked Sendable {
     }
 
     private struct Request {
-        let date: Date
+        /// Seconds on the monotonic clock: a change to the device's clock doesn't move a window.
+        let time: TimeInterval
         let endpoint: String
     }
 
     private let lock = NSLock()
+    /// The wall clock, for the date a breach shows.
     private let now: @Sendable () -> Date
+    /// A clock that only moves forward, for the windows.
+    private let uptime: @Sendable () -> TimeInterval
     private var stored = Settings()
     private var requests: [Request] = []
     private var breachList: [Breach] = []
 
-    public init(now: @escaping @Sendable () -> Date = Date.init) {
+    /// - Parameters:
+    ///   - now: The wall clock breaches are dated with.
+    ///   - uptime: Seconds that only move forward, which the windows are measured in.
+    public init(
+        now: @escaping @Sendable () -> Date = Date.init,
+        uptime: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    ) {
         self.now = now
+        self.uptime = uptime
     }
 
     // MARK: - Settings
@@ -113,7 +124,7 @@ public final class RequestThresholdTracker: @unchecked Sendable {
         lock.withLock {
             guard stored.isEnabled, stored.shouldBlockRequests else { return false }
             let (limit, window, endpoint) = rule(for: Self.endpoint(for: url))
-            return count(endpoint: endpoint, window: window, at: now()) >= limit
+            return count(endpoint: endpoint, window: window, at: uptime()) >= limit
         }
     }
 
@@ -122,34 +133,34 @@ public final class RequestThresholdTracker: @unchecked Sendable {
     public func admit(url: String) -> (blocked: Bool, breach: Breach?) {
         lock.withLock {
             guard stored.isEnabled else { return (false, nil) }
-            let date = now()
+            let time = uptime()
             let (limit, window, endpoint) = rule(for: Self.endpoint(for: url))
-            let blocked = stored.shouldBlockRequests && count(endpoint: endpoint, window: window, at: date) >= limit
-            return (blocked, trackLocked(url: url, at: date))
+            let blocked = stored.shouldBlockRequests && count(endpoint: endpoint, window: window, at: time) >= limit
+            return (blocked, trackLocked(url: url, at: time))
         }
     }
 
     /// Counts a request. Answers the breach when it takes its limit past the threshold.
     @discardableResult
     public func track(url: String) -> Breach? {
-        lock.withLock { trackLocked(url: url, at: now()) }
+        lock.withLock { trackLocked(url: url, at: uptime()) }
     }
 
     /// `track` with the lock held.
-    private func trackLocked(url: String, at date: Date) -> Breach? {
+    private func trackLocked(url: String, at time: TimeInterval) -> Breach? {
         guard stored.isEnabled else { return nil }
         let endpoint = Self.endpoint(for: url)
-        requests.append(Request(date: date, endpoint: endpoint))
+        requests.append(Request(time: time, endpoint: endpoint))
         let keep = ([stored.timeWindow, Self.minimumHistory] + stored.endpointLimits.values.map(\.timeWindow)).max() ?? Self.minimumHistory
-        requests.removeAll { date.timeIntervalSince($0.date) > keep }
+        requests.removeAll { time - $0.time > keep }
 
         let (limit, window, limitedEndpoint) = rule(for: endpoint)
-        let count = count(endpoint: limitedEndpoint, window: window, at: date)
+        let count = count(endpoint: limitedEndpoint, window: window, at: time)
         guard count > limit else { return nil }
         let emoji = limitedEndpoint == nil ? stored.alertEmoji : Self.defaultAlertEmoji
         let text = limitedEndpoint == nil ? stored.alertMessage : Self.defaultAlertMessage
         let breach = Breach(
-            timestamp: date,
+            timestamp: now(),
             requestCount: count,
             threshold: limit,
             endpoint: limitedEndpoint,
@@ -167,9 +178,9 @@ public final class RequestThresholdTracker: @unchecked Sendable {
     public func currentCount(endpoint: String? = nil) -> Int {
         lock.withLock {
             guard stored.isEnabled else { return 0 }
-            guard let endpoint else { return count(endpoint: nil, window: stored.timeWindow, at: now()) }
+            guard let endpoint else { return count(endpoint: nil, window: stored.timeWindow, at: uptime()) }
             let window = stored.endpointLimits[endpoint]?.timeWindow ?? stored.timeWindow
-            return count(endpoint: endpoint, window: window, at: now())
+            return count(endpoint: endpoint, window: window, at: uptime())
         }
     }
 
@@ -229,7 +240,7 @@ public final class RequestThresholdTracker: @unchecked Sendable {
     /// Settings, the current count and the breaches read together, so a report can't mix states.
     private func report() -> (settings: Settings, count: Int, breaches: [Breach]) {
         lock.withLock {
-            let count = stored.isEnabled ? count(endpoint: nil, window: stored.timeWindow, at: now()) : 0
+            let count = stored.isEnabled ? count(endpoint: nil, window: stored.timeWindow, at: uptime()) : 0
             return (stored, count, breachList)
         }
     }
@@ -255,9 +266,9 @@ public final class RequestThresholdTracker: @unchecked Sendable {
     }
 
     /// Requests within `window` of `date`, of one endpoint or of all. Lock held.
-    private func count(endpoint: String?, window: TimeInterval, at date: Date) -> Int {
+    private func count(endpoint: String?, window: TimeInterval, at time: TimeInterval) -> Int {
         requests.count { request in
-            date.timeIntervalSince(request.date) <= window && (endpoint == nil || request.endpoint == endpoint)
+            time - request.time <= window && (endpoint == nil || request.endpoint == endpoint)
         }
     }
 }
