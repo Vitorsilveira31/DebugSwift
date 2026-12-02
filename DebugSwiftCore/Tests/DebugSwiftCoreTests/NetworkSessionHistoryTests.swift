@@ -101,7 +101,7 @@ struct NetworkSessionHistoryTests {
 
     @Test func writesABatchThatDidNotFillAfterAShortDelay() async throws {
         let folder = directory()
-        let first = NetworkSessionHistory(now: { Date(timeIntervalSince1970: 1_000) }, partialBatchDelay: 0.05)
+        let first = NetworkSessionHistory(now: { Date(timeIntervalSince1970: 1_000) }, partialBatchDelay: 0.05, minimumWriteInterval: 0)
         first.configure(isEnabled: true, batchSize: 10)
         first.open(directory: folder)
         first.add(request("lonely"))
@@ -281,6 +281,27 @@ struct NetworkSessionHistoryTests {
         #expect(history.savedRequest(id: "grows")?.requestBodyTruncated == true)
         #expect(history.savedRequest(id: "masked")?.requestBodyTruncated == false)
         #expect(history.savedRequest(id: "gone") == nil)
+    }
+
+    @Test func aDeletionReachesTheFileWithoutWaitingForTheWriteInterval() async throws {
+        let folder = directory()
+        let history = NetworkSessionHistory(now: { Date(timeIntervalSince1970: 1_000) }, minimumWriteInterval: 60)
+        history.configure(isEnabled: true, batchSize: 1)
+        history.open(directory: folder)
+        history.add(request("kept", at: 1_000_000))
+        history.add(request("gone", at: 1_000_001))
+        history.flush()
+        #expect(history.remove(id: "gone"))
+        // Poll for up to 5 seconds: well under the 60-second interval a throttled delete would wait.
+        let url = folder.appendingPathComponent(NetworkSessionHistory.fileName)
+        var file = ""
+        for _ in 0 ..< 100 {
+            file = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+            if !file.contains("gone") { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        #expect(!file.contains("gone"))
+        #expect(file.contains("kept"))
     }
 
     @Test func opensWithTheConfiguredRetention() {

@@ -88,6 +88,36 @@ struct NetworkCaptureStoreTests {
         #expect(store.all().map(\.id) == ["h1", "w2", "h2"])
     }
 
+    @Test func aRequestThatLeftCanBeAddedAgainAndTheCountsFollow() {
+        let store = NetworkCaptureStore(capacity: 2, webViewCapacity: 1)
+        store.add(request("a"))
+        store.add(request("w1", source: "webview"))
+        store.add(request("w2", source: "webview"))
+        #expect(store.count(source: "webview") == 1)
+        // Full: the WebView row goes first.
+        store.add(request("b"))
+        #expect(store.all().map(\.id) == ["a", "b"])
+        #expect(store.count(source: "webview") == 0)
+        // Full again: the oldest goes, and its id can come back.
+        store.add(request("c"))
+        #expect(!store.contains(id: "a"))
+        #expect(store.add(request("a")))
+        #expect(store.all().map(\.id) == ["c", "a"])
+        store.remove(id: "c")
+        #expect(store.add(request("c")))
+        store.clear(featureID: "http")
+        #expect(store.count() == 0)
+        #expect(store.add(request("a")))
+    }
+
+    @Test func aFullStoreKeepsTheNewestRequests() {
+        let store = NetworkCaptureStore()
+        for index in 0 ... 10_000 { store.add(request("r\(index)")) }
+        #expect(store.count() == NetworkCaptureStore.defaultCapacity)
+        #expect(!store.contains(id: "r0"))
+        #expect(store.contains(id: "r10000"))
+    }
+
     @Test func removesOneRequest() {
         let store = NetworkCaptureStore()
         store.add(request("a"))

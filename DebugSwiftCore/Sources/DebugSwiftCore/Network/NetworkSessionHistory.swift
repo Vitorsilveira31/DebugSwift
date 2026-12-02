@@ -140,14 +140,20 @@ public final class NetworkSessionHistory: @unchecked Sendable {
     private var partialWriteScheduled = false
     private var fileURL: URL?
     private var entries: [Entry] = []
+    /// The saved ids, kept with `entries`, so a duplicate check needn't walk the list.
+    private var ids = Set<String>()
     private var enabled = false
     private var retention = NetworkSessionHistory.defaultRetentionDays
     private var batch = NetworkSessionHistory.defaultBatchSize
     private var pendingWrites = 0
-    /// Bumped whenever the entries should reach the file; the writer clears `writerActive` only once
-    /// what it wrote is the latest.
+    /// Bumped whenever the entries should reach the file; `writtenGeneration` is the one on disk.
     private var generation = 0
+    private var writtenGeneration = 0
     private var writerActive = false
+    /// The shortest time between two writes, so a burst of captures is written a few times, not once
+    /// per request: each write encodes the whole history.
+    private let minimumWriteInterval: TimeInterval
+    private var lastWrite: TimeInterval = -.infinity
     /// Deletions made while `open` reads the file, so the merge doesn't bring them back.
     private struct Deletions {
         var all = false
@@ -167,12 +173,16 @@ public final class NetworkSessionHistory: @unchecked Sendable {
     /// - Parameters:
     ///   - now: The clock retention is measured against.
     ///   - partialBatchDelay: How long requests short of a full batch wait before they are written.
+    ///   - minimumWriteInterval: The shortest time between two writes of the file; `flush` and
+    ///     `open` write at once regardless.
     public init(
         now: @escaping @Sendable () -> Date = Date.init,
-        partialBatchDelay: TimeInterval = NetworkSessionHistory.partialBatchDelay
+        partialBatchDelay: TimeInterval = NetworkSessionHistory.partialBatchDelay,
+        minimumWriteInterval: TimeInterval = 1
     ) {
         self.now = now
         self.partialBatchDelay = partialBatchDelay
+        self.minimumWriteInterval = minimumWriteInterval
     }
 
     // MARK: - Setup
@@ -186,7 +196,7 @@ public final class NetworkSessionHistory: @unchecked Sendable {
             if pendingWrites > 0 { scheduleWriteLocked() }
             opening += 1
         }
-        writeQueue.sync {}
+        writeQueue.sync { writeUntilCurrent() }
         let url = directory.appendingPathComponent(Self.fileName, isDirectory: false)
         let saved = (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(File.self, from: $0) }
         lock.withLock {
@@ -198,7 +208,9 @@ public final class NetworkSessionHistory: @unchecked Sendable {
             // Requests added while the file was being read are not in it yet.
             entries = (loaded + entries.filter { !loadedIDs.contains($0.id) })
                 .sorted { $0.startedAtMilliseconds < $1.startedAtMilliseconds }
-            scheduleWriteLocked()
+            ids = Set(entries.map(\.id))
+            // Rewritten at once: what expired or was deleted must leave the file now.
+            scheduleWriteLocked(immediately: true)
         }
     }
 
@@ -212,7 +224,7 @@ public final class NetworkSessionHistory: @unchecked Sendable {
             }
             if let retentionDays {
                 retention = max(1, retentionDays)
-                if pruneLocked() { scheduleWriteLocked() }
+                if pruneLocked() { scheduleWriteLocked(immediately: true) }
             }
             if let batchSize { batch = max(1, batchSize) }
         }
@@ -272,7 +284,7 @@ public final class NetworkSessionHistory: @unchecked Sendable {
         }
         let clean = sanitizer.map { $0.sanitize(source, responseIsText: responseIsText) } ?? source
         return lock.withLock {
-            guard enabled, !entries.contains(where: { $0.id == clean.id }) else { return false }
+            guard enabled, !ids.contains(clean.id) else { return false }
             // Kept in start order: requests can finish in another order than they started.
             let entry = Entry(
                 sessionID: session,
@@ -283,6 +295,7 @@ public final class NetworkSessionHistory: @unchecked Sendable {
             )
             let index = entries.lastIndex { $0.startedAtMilliseconds <= entry.startedAtMilliseconds }.map { $0 + 1 } ?? 0
             entries.insert(entry, at: index)
+            ids.insert(entry.id)
             capLocked()
             pendingWrites += 1
             if pendingWrites >= batch {
@@ -401,9 +414,10 @@ public final class NetworkSessionHistory: @unchecked Sendable {
     public func remove(id: String) -> Bool {
         lock.withLock {
             if recordsDeletions { deletions.requests.insert(id) }
-            guard let index = entries.firstIndex(where: { $0.id == id }) else { return recordsDeletions }
+            guard ids.contains(id), let index = entries.firstIndex(where: { $0.id == id }) else { return recordsDeletions }
             entries.remove(at: index)
-            scheduleWriteLocked()
+            ids.remove(id)
+            scheduleWriteLocked(immediately: true)
             return true
         }
     }
@@ -414,10 +428,14 @@ public final class NetworkSessionHistory: @unchecked Sendable {
         lock.withLock {
             if recordsDeletions { deletions.sessions.insert(id) }
             let before = entries.count
-            entries.removeAll { $0.sessionID == id }
+            entries.removeAll { entry in
+                guard entry.sessionID == id else { return false }
+                ids.remove(entry.id)
+                return true
+            }
             if id == session { session = UUID().uuidString }
             guard entries.count != before || recordsDeletions else { return false }
-            scheduleWriteLocked()
+            scheduleWriteLocked(immediately: true)
             return true
         }
     }
@@ -427,15 +445,17 @@ public final class NetworkSessionHistory: @unchecked Sendable {
         lock.withLock {
             if recordsDeletions { deletions.all = true }
             entries.removeAll()
+            ids.removeAll()
             session = UUID().uuidString
-            scheduleWriteLocked()
+            scheduleWriteLocked(immediately: true)
         }
     }
 
-    /// Waits until every scheduled write has reached the file.
+    /// Writes what is pending and waits for the file to hold it. Captures that keep arriving during
+    /// five writes in a row are written by the scheduled writer instead.
     public func flush() {
         lock.withLock { if pendingWrites > 0 { scheduleWriteLocked() } }
-        writeQueue.sync {}
+        writeQueue.sync { writeUntilCurrent() }
     }
 
     /// A saved request and whether its body was kept only in part, so replaying it would send part
@@ -487,7 +507,12 @@ public final class NetworkSessionHistory: @unchecked Sendable {
     private func pruneLocked() -> Bool {
         let cutoff = Int64((now().timeIntervalSince1970 - Double(retention) * 86_400) * 1_000)
         let before = entries.count
-        entries.removeAll { $0.startedAtMilliseconds < cutoff }
+        // Entries are in start order: the expired ones are a prefix, and usually there are none.
+        if let first = entries.first, first.startedAtMilliseconds < cutoff {
+            let expired = entries.firstIndex { $0.startedAtMilliseconds >= cutoff } ?? entries.count
+            entries[..<expired].forEach { ids.remove($0.id) }
+            entries.removeFirst(expired)
+        }
         capLocked()
         return entries.count != before
     }
@@ -495,7 +520,9 @@ public final class NetworkSessionHistory: @unchecked Sendable {
     /// Drops the oldest requests past `maxRequests`; entries are in start order. Lock held.
     private func capLocked() {
         if entries.count > Self.maxRequests {
-            entries.removeFirst(entries.count - Self.maxRequests)
+            let dropped = entries.count - Self.maxRequests
+            entries[..<dropped].forEach { ids.remove($0.id) }
+            entries.removeFirst(dropped)
         }
     }
 
@@ -519,42 +546,82 @@ public final class NetworkSessionHistory: @unchecked Sendable {
     /// One writer runs at a time and writes the latest entries when it runs, so a burst of captures
     /// queues one write, not a snapshot each. A failed write leaves the requests pending, so the
     /// next capture, `flush` or `open` tries again.
-    private func scheduleWriteLocked() {
+    /// - Parameter immediately: Write without waiting for the interval, as a deletion does, so what
+    ///   the person deleted leaves the file at once.
+    private func scheduleWriteLocked(immediately: Bool = false) {
         // Before `open` there is no file yet; the requests stay pending and `open` writes them.
         guard fileURL != nil else { return }
         pendingWrites = 0
         generation += 1
+        if immediately {
+            writeQueue.async { [weak self] in self?.writeIfBehind() }
+        }
         guard !writerActive else { return }
         writerActive = true
-        writeQueue.async { [weak self] in self?.drainWrites() }
+        let wait = max(0, lastWrite + minimumWriteInterval - ProcessInfo.processInfo.systemUptime)
+        writeQueue.asyncAfter(deadline: .now() + wait) { [weak self] in self?.drainWrites() }
     }
 
-    /// Runs on `writeQueue`: writes until what is on disk is the latest, or a write fails.
+    /// Runs on `writeQueue`: writes the latest entries, then, if captures changed them meanwhile,
+    /// comes back after `minimumWriteInterval`. A failed write leaves the requests pending.
     private func drainWrites() {
-        while true {
-            let (url, file, written): (URL?, File, Int) = lock.withLock {
-                pruneLocked()
-                return (fileURL, File(requests: entries), generation)
-            }
-            guard let url else { lock.withLock { writerActive = false }; return }
-            let saved = (try? JSONEncoder().encode(file)).map { data in
-                (try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)) != nil
-                    && (try? data.write(to: url, options: .atomic)) != nil
-            } ?? false
-            let done: Bool = lock.withLock {
-                if !saved {
-                    pendingWrites = max(pendingWrites, 1)
-                    writerActive = false
-                    return true
-                }
-                if written == generation {
-                    writerActive = false
-                    return true
-                }
-                return false
-            }
-            if done { return }
+        // A flush or open may have written since this drain was scheduled: keep the interval from then.
+        let remaining = lock.withLock {
+            max(0, lastWrite + minimumWriteInterval - ProcessInfo.processInfo.systemUptime)
         }
+        guard remaining == 0 else {
+            writeQueue.asyncAfter(deadline: .now() + remaining) { [weak self] in self?.drainWrites() }
+            return
+        }
+        let saved = writeIfBehind()
+        lock.withLock {
+            guard saved else {
+                pendingWrites = max(pendingWrites, 1)
+                writerActive = false
+                return
+            }
+            guard writtenGeneration != generation else {
+                writerActive = false
+                return
+            }
+            writeQueue.asyncAfter(deadline: .now() + minimumWriteInterval) { [weak self] in self?.drainWrites() }
+        }
+    }
+
+    /// Runs on `writeQueue`: writes until the file has the latest entries, so a change made during a
+    /// write is on disk too when `flush` or `open` returns. Stops at a failed write, and after five
+    /// passes: captures that keep arriving during every write are left to the scheduled writer, so
+    /// `flush` can't loop for as long as traffic continues.
+    private func writeUntilCurrent() {
+        for _ in 0 ..< 5 {
+            let behind = lock.withLock {
+                // A capture that arrived during the last write is pending, not yet a generation.
+                if pendingWrites > 0 { scheduleWriteLocked() }
+                return writtenGeneration != generation && fileURL != nil
+            }
+            guard behind, writeIfBehind() else { return }
+        }
+    }
+
+    /// Runs on `writeQueue`: writes the entries when the file is behind them. Answers false when a
+    /// write failed.
+    @discardableResult
+    private func writeIfBehind() -> Bool {
+        let (url, file, generation): (URL?, File?, Int) = lock.withLock {
+            guard writtenGeneration != self.generation, fileURL != nil else { return (nil, nil, self.generation) }
+            pruneLocked()
+            return (fileURL, File(requests: entries), self.generation)
+        }
+        guard let url, let file else { return true }
+        let saved = (try? JSONEncoder().encode(file)).map { data in
+            (try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)) != nil
+                && (try? data.write(to: url, options: .atomic)) != nil
+        } ?? false
+        lock.withLock {
+            lastWrite = ProcessInfo.processInfo.systemUptime
+            if saved { writtenGeneration = max(writtenGeneration, generation) }
+        }
+        return saved
     }
 }
 
