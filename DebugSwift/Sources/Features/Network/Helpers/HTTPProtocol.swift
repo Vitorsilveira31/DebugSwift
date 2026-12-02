@@ -271,9 +271,10 @@ public final class CustomHTTPProtocol: URLProtocol, @unchecked Sendable {
         contentType: String = "application/json"
     ) {
         guard let url = request.url else { return }
-        // The body the request would have sent, as the normal report path keeps it. Read before the
-        // client hears anything: `stopLoading()` can run from a client callback and read the stream.
-        let requestData = request.httpBody ?? request.httpBodyStream?.toData()
+        // The body the request would have sent, when it is in memory. A stream-backed body (a file
+        // upload) isn't read: the request isn't sent, and reading it here would buffer it whole and
+        // compete with `stopLoading()` for the same stream.
+        let requestData = request.httpBody
         
         // Create a mock HTTP response with error status code
         let httpResponse = HTTPURLResponse(
