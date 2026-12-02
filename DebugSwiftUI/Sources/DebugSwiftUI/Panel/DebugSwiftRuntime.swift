@@ -246,16 +246,8 @@ public enum DebugSwiftRuntime {
             }
             return json
         case "network_thresholds":
-            let snapshot = DebugSwift.Network.shared.getThresholdSnapshot()
-            let endpointRows = snapshot.endpointLimits.map { "\($0.endpoint) — \($0.limit) per \(Int($0.timeWindow))s" }
-            let dateFormatter = DateFormatter()
-            dateFormatter.dateStyle = .short
-            dateFormatter.timeStyle = .short
-            let breachRows = snapshot.recentBreaches.map { "\(dateFormatter.string(from: $0.timestamp)) · \($0.message)" }
-            let endpoints = endpointRows.isEmpty ? "No endpoint limits configured." : endpointRows.joined(separator: "\n")
-            let breaches = breachRows.isEmpty ? "No threshold breaches." : breachRows.joined(separator: "\n")
-            return "threshold|\(snapshot.isEnabled)|\(snapshot.limit)|\(Int(snapshot.timeWindow))|\(snapshot.shouldBlockRequests)|\(snapshot.currentRequestCount)|\(snapshot.totalBreaches)\n" +
-                "ENDPOINT LIMITS\n\(endpoints)\n\nRECENT BREACHES\n\(breaches)"
+            // The text DebugSwiftCore's RequestThresholdTracker formats, the same on both platforms.
+            return DebugSwift.Network.shared.sharedThresholdSnapshotText()
         case "device_info":
             return UserInfo.infos.map { "\($0.title) \($0.detail)" }.joined(separator: "\n")
         case "push_token":

@@ -112,10 +112,11 @@ struct NetworkCaptureStoreTests {
 
     @Test func aFullStoreKeepsTheNewestRequests() {
         let store = NetworkCaptureStore()
-        for index in 0 ... 10_000 { store.add(request("r\(index)")) }
+        let last = NetworkCaptureStore.defaultCapacity
+        for index in 0 ... last { store.add(request("r\(index)")) }
         #expect(store.count() == NetworkCaptureStore.defaultCapacity)
         #expect(!store.contains(id: "r0"))
-        #expect(store.contains(id: "r10000"))
+        #expect(store.contains(id: "r\(last)"))
     }
 
     @Test func removesOneRequest() {

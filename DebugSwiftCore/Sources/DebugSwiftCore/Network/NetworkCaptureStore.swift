@@ -12,7 +12,7 @@ public final class NetworkCaptureStore: @unchecked Sendable {
     public static let shared = NetworkCaptureStore()
 
     /// Requests kept when nothing else is configured; older ones are dropped first.
-    public static let defaultCapacity = 10_000
+    public static let defaultCapacity = 1_000
     /// WebView requests kept when nothing else is configured, within `capacity`.
     public static let defaultWebViewCapacity = 1_000
 

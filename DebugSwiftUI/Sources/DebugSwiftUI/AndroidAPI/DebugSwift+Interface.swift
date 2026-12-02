@@ -12,7 +12,7 @@ public final class SwiftUIRenderTracker {
 
 extension DebugSwift {
     /// WebSocket capture. On Android it covers OkHttp sockets whose listener is wrapped in
-    /// `DebugSwiftWebSocketListener`.
+    /// `DebugSwiftWebSocketListener`, and Swift sockets driven through `DebugSwift.WebSocket.Connection`.
     public enum WebSocket {
         public static func enableMonitoring() {
             DebugSwiftHost.call("websocket.enabled", ["enabled": true])

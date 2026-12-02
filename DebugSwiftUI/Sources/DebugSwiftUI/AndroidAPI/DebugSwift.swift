@@ -111,6 +111,9 @@ public class DebugSwift {
         Self.hiddenFeatures = features
         Self.disabledMethods = methods
         Self.enabledBetaFeatures = betaFeatures
+        // Session History saves only while its beta feature is on, as on iOS. Settings applied by
+        // `history.configure` keep their values, so the Android history file can open at any time.
+        NetworkSessionHistory.shared.configure(isEnabled: betaFeatures.contains(.networkSessionPersistence))
         // Before the runtime starts, so a disabled crash manager never installs its handler.
         DebugSwiftHost.call("crash.enabled", ["enabled": !methods.contains(.crashManager)])
         DebugSwiftRuntime.startRuntime(capturesURLSession: !methods.contains(.network))

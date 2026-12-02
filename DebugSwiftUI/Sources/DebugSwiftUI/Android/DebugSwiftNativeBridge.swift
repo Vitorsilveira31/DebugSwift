@@ -26,6 +26,14 @@ enum DebugSwiftNativeBridge {
         }
     }
 
+    /// One event of a Swift `URLSessionWebSocketTask`, as JSON; see `DebugSwiftWebSocketRecorder`.
+    static func recordSwiftWebSocket(_ json: String) {
+        _ = withMethod("recordSwiftWebSocket", signature: "(\(stringType))V") { javaClass, id in
+            try javaClass.callStatic(method: id, options: [], args: [json.toJavaParameter(options: [])])
+            return true
+        }
+    }
+
     static func injectionDecision(_ url: String, _ method: String) -> String { string("injectionDecision", url, method) }
 
     static func resource(_ operation: String, _ arguments: String) -> String { string("resource", operation, arguments) }

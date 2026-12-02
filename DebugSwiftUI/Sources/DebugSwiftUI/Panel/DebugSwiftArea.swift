@@ -64,7 +64,9 @@ enum DebugSwiftArea: String, CaseIterable, Identifiable, Hashable {
             let availableIDs = Set(DebugSwift.availableNetworkFeatureIDs())
             return features.filter { availableIDs.contains($0.id) }
             #else
-            return features
+            // Session History is listed only while its beta feature is on, as it is on iOS.
+            let sessionHistoryOn = DebugSwift.enabledBetaFeatures.contains(.networkSessionPersistence)
+            return features.filter { $0.id != "network_history" || sessionHistoryOn }
             #endif
         case .performance:
             let features: [DebugSwiftTool] = [
@@ -127,6 +129,7 @@ enum DebugSwiftArea: String, CaseIterable, Identifiable, Hashable {
                 .init("swift_data", "SwiftData Browser", "Inspect SwiftData models and records."),
                 .init("http_cookies", "HTTP Cookies", "Inspect cookies stored by the app."),
                 .init("database", "Database Browser", "Browse SQLite tables and rows."),
+                .init("realm", "Realm Browser", "Inspect Realm databases the host app registers, and find Realm files in the app's folders."),
                 .init("security_audit", "Security Audit", "Scan app resources for sensitive data.")
             ].filter { availableIDs.contains($0.id) }
             #else
@@ -136,7 +139,7 @@ enum DebugSwiftArea: String, CaseIterable, Identifiable, Hashable {
                 .init("keychain", "Secure Storage", "Inspect aliases in Android Keystore without exposing private key material."),
                 .init("persistent_data", "Persistent Data", "Inspect app preferences and Android Keystore aliases together."),
                 .init("database", "Database Browser", "Browse SQLite tables, rows, and run SQL queries."),
-                .init("realm", "Realm Browser", "Inspect Realm databases registered by the host app."),
+                .init("realm", "Realm Browser", "Inspect Realm databases the host app registers, and find Realm files in the app's folders."),
                 .init("core_data", "Room Database", "Browse the Android database layer, including registered Room databases."),
                 .init("swift_data", "Object Store", "Inspect SQLite or Room storage used in place of SwiftData on Android."),
                 .init("http_cookies", "HTTP Cookies", "Inspect WebView cookies for app-owned domains."),

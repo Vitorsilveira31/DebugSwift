@@ -63,22 +63,6 @@ struct DebugSwiftRuntimePanel: View {
     }
 }
 
-extension DebugSwiftRuntime {
-    /// Closes the panel and shows the app's window taken apart into 3D layers. Android only; iOS
-    /// has its own view debugger under Interface.
-    @MainActor
-    static func showViewDebugger3D() {
-        #if os(Android)
-        DebugSwiftPresentation.shared.dismiss()
-        Task { @MainActor in
-            // Let the panel's sheet leave the screen so the capture shows the app.
-            try? await Task.sleep(nanoseconds: 700_000_000)
-            DebugSwiftHost.call("interface.viewDebugger3D")
-        }
-        #endif
-    }
-}
-
 extension DebugSwiftArea {
     /// The feature with this ID in any area, for opening it directly.
     @MainActor

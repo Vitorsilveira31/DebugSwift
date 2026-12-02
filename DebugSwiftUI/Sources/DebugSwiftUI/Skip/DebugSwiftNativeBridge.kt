@@ -41,6 +41,43 @@ object DebugSwiftNativeBridge {
         )
     }
 
+    private val swiftWebSockets = java.util.concurrent.ConcurrentHashMap<String, DebugSwiftSwiftWebSocket>()
+
+    /**
+     * One event of a Swift URLSessionWebSocketTask, which never goes through OkHttp. Swift sends
+     * `{id, url, event, type, payload (base64), code, detail}` and the shared WebSocket store records
+     * it as it does an OkHttp socket. Events: connecting, sent, received, closing, closed, failed.
+     */
+    @JvmStatic
+    fun recordSwiftWebSocket(json: String) {
+        val record = org.json.JSONObject(json)
+        val id = record.optString("id")
+        val url = record.optString("url")
+        val event = record.optString("event")
+        val socket = swiftWebSockets.getOrPut(id) { DebugSwiftSwiftWebSocket(url) }
+        val code = record.optInt("code")
+        val detail = record.optString("detail")
+        when (event) {
+            "connecting" -> AndroidDebugTools.webSocketConnecting(socket, url)
+            "sent", "received" -> AndroidDebugTools.recordWebSocketFrame(
+                socket,
+                url,
+                if (event == "sent") "Sent" else "Received",
+                record.optString("type").ifEmpty { "Text" },
+                android.util.Base64.decode(record.optString("payload"), android.util.Base64.DEFAULT)
+            )
+            "closing" -> AndroidDebugTools.webSocketClosing(socket, url, code, detail)
+            "closed" -> {
+                AndroidDebugTools.webSocketClosed(socket, url, code, detail)
+                swiftWebSockets.remove(id)
+            }
+            "failed" -> {
+                AndroidDebugTools.webSocketFailed(socket, url, detail, null)
+                swiftWebSockets.remove(id)
+            }
+        }
+    }
+
     /**
      * What the injection rules want done to one request, as JSON for a Swift transport to carry out.
      * Same order as the OkHttp interceptor: delay, block, failure, then response rewrite. A failure

@@ -107,6 +107,7 @@ enum APIParityCheck {
         resources.addAppGroup("b")
         resources.removeAppGroup("b")
         let _: [(identifier: String, url: URL)] = resources.getAccessibleAppGroups()
+        resources.registerRealm(named: "Parity") { "" }
 
         // Performance
         DebugSwift.Performance.Chart.setTimeWindow(seconds: 60)
@@ -182,6 +183,20 @@ enum APIParityCheck {
         let _: Int = DebugSwift.WebSocket.totalUnreadFrames
         DebugSwift.WebSocket.clearAllData()
         DebugSwift.WebSocket.clearFrames(for: URL(string: "wss://example.com")!)
+        let socket = DebugSwift.WebSocket.Connection(url: URL(string: "wss://example.com")!)
+        let _: URLSessionWebSocketTask = socket.task
+        let _: URLSessionTask.State = socket.state
+        let _: URLSessionWebSocketTask.CloseCode = socket.closeCode
+        let _: Data? = socket.closeReason
+        socket.resume()
+        socket.send(.string("ping")) { _ in }
+        try? await socket.send(.data(Data()))
+        socket.receive { _ in }
+        let _: URLSessionWebSocketTask.Message? = try? await socket.receive()
+        socket.sendPing { _ in }
+        socket.cancel(with: .normalClosure, reason: nil)
+        socket.cancel()
+        let _ = DebugSwift.WebSocket.Connection(session: .shared, request: URLRequest(url: URL(string: "wss://example.com")!))
         let webView = DebugSwift.WKWebView.shared
         webView.isEnabled = true
         webView.captureRequestBodies = true

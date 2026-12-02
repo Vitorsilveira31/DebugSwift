@@ -5,6 +5,7 @@
 //  Created by Matheus Gois on 11/06/24.
 //
 
+import DebugSwiftCore
 import UIKit
 import CoreData
 #if canImport(SwiftData)
@@ -142,6 +143,13 @@ extension DebugSwift {
         /// Get current request count
         public func getCurrentRequestCount(endpoint: String? = nil) -> Int {
             NetworkThresholdTracker.shared.getCurrentRequestCount(endpoint: endpoint)
+        }
+
+        /// The Request Threshold screen's text, formatted by DebugSwiftCore as it is on Android. Touching
+        /// the tracker first loads the saved settings into Core.
+        public func sharedThresholdSnapshotText() -> String {
+            _ = NetworkThresholdTracker.shared
+            return RequestThresholdTracker.shared.snapshotText()
         }
 
         /// Read the threshold settings and activity shown by the debugger.
@@ -631,7 +639,18 @@ extension DebugSwift {
                 return (identifier, url)
             }
         }
-        
+
+        /// Lists a Realm database in the Realm Browser. DebugSwift does not link RealmSwift, so the host
+        /// describes what to show: `snapshot` returns the schema or rows as text, read each time the
+        /// browser opens. Registering a name again replaces its snapshot. Realm files in the app's folders
+        /// are listed without registration, but their contents are browsed only once the host registers them.
+        /// - Parameters:
+        ///   - name: The database's name, as the browser lists it.
+        ///   - snapshot: Returns the text the browser shows for the database.
+        public func registerRealm(named name: String, snapshot: @escaping () -> String) {
+            RealmSnapshotRegistry.shared.register(name: name, snapshot: snapshot)
+        }
+
         // MARK: - Core Data Configuration
         
         /// Core Data persistent container for debugging
