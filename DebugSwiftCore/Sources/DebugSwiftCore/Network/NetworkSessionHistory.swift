@@ -591,7 +591,11 @@ public final class NetworkSessionHistory: @unchecked Sendable {
     /// write is on disk too when `flush` or `open` returns. Stops at a failed write.
     private func writeUntilCurrent() {
         for _ in 0 ..< 5 {
-            let behind = lock.withLock { writtenGeneration != generation && fileURL != nil }
+            let behind = lock.withLock {
+                // A capture that arrived during the last write is pending, not yet a generation.
+                if pendingWrites > 0 { scheduleWriteLocked() }
+                return writtenGeneration != generation && fileURL != nil
+            }
             guard behind, writeIfBehind() else { return }
         }
     }
